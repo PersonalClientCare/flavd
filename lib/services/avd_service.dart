@@ -1,8 +1,9 @@
 import "dart:async";
 import "dart:convert";
+import "dart:ffi" show Abi;
 import "dart:io";
 
-import "package:flutter/foundation.dart";
+import "package:meta/meta.dart";
 import "package:path/path.dart" as p;
 
 import "package:flavd/models/adb_device.dart";
@@ -13,6 +14,12 @@ import "package:flavd/models/form_factor.dart";
 ///
 /// All methods throw [AvdException] on failure.
 class AvdService {
+  AvdService({this.log});
+
+  /// Receives diagnostic messages.  The GUI wires this to `debugPrint`; the
+  /// CLI writes to stderr so stdout stays machine-readable.
+  final void Function(String message)? log;
+
   // Resolved binary paths (null until [detectTools] has been called).
   String? avdManagerPath;
   String? emulatorPath;
@@ -114,9 +121,14 @@ class AvdService {
     }
 
     // Mark running devices.
-    final running = await _runningEmulatorNames();
+    final running = await runningEmulators();
     return devices
-        .map((d) => d.copyWith(isRunning: running.contains(d.name)))
+        .map(
+          (d) => d.copyWith(
+            isRunning: running.containsKey(d.name),
+            serial: running[d.name],
+          ),
+        )
         .toList();
   }
 
@@ -124,103 +136,170 @@ class AvdService {
   // Start / stop
   // ---------------------------------------------------------------------------
 
-  /// Launches the AVD with [name] in a detached emulator process.
-  Future<void> startAvd(String name, {bool coldBoot = false}) async {
-    debugPrint("[startAvd] called with name=$name, coldBoot=$coldBoot");
+  /// Launches the AVD with [name] in a detached emulator process and returns
+  /// its ADB serial (e.g. `emulator-5554`).
+  ///
+  /// * [headless] runs the emulator without a window, audio or boot
+  ///   animation – suitable for CI machines and agents.
+  /// * [readOnly] allows several instances of the same AVD to run at once
+  ///   (changes made in the emulator are not persisted).  Every instance,
+  ///   including the first, must be started read-only.
+  ///
+  /// The emulator's output is written to [emulatorLogPath].  The method
+  /// returns as soon as the emulator process is up; use [waitForBoot] to wait
+  /// until Android has finished booting.
+  Future<String> startAvd(
+    String name, {
+    bool coldBoot = false,
+    bool headless = false,
+    bool readOnly = false,
+  }) async {
+    _log(
+      "[startAvd] called with name=$name, coldBoot=$coldBoot, "
+      "headless=$headless, readOnly=$readOnly",
+    );
     _requireEmulator();
-    debugPrint("[startAvd] emulatorPath=$emulatorPath");
     final env = _sdkEnv;
     final workDir = p.dirname(emulatorPath!);
-    debugPrint("[startAvd] ANDROID_SDK_ROOT=${env['ANDROID_SDK_ROOT']}");
-    debugPrint("[startAvd] workDir=$workDir");
+    _log("[startAvd] emulatorPath=$emulatorPath");
+    _log("[startAvd] ANDROID_SDK_ROOT=${env['ANDROID_SDK_ROOT']}");
 
-    try {
-      if (Platform.isWindows) {
-        final sdkRoot = env["ANDROID_SDK_ROOT"] ?? "";
-        final escaped = emulatorPath!.replaceAll("'", "''");
-        final coldBootArg = coldBoot ? ",'-no-snapshot-load'" : "";
-        final psCommand =
-            "\$env:ANDROID_SDK_ROOT='$sdkRoot'; "
-            "\$env:ANDROID_HOME='$sdkRoot'; "
-            "Start-Process -FilePath '$escaped' "
-            "-ArgumentList '-avd','$name','-dns-server','8.8.8.8'$coldBootArg "
-            "-WorkingDirectory '$workDir' "
-            "-WindowStyle Hidden";
-        debugPrint("[startAvd] psCommand=$psCommand");
-        // Use Process.run so PowerShell actually finishes executing
-        // Start-Process before we return.  Start-Process itself spawns the
-        // emulator as an independent process, so it won't block.
-        final result = await Process.run(
-          "powershell",
-          ["-NoProfile", "-Command", psCommand],
-          environment: env,
-          workingDirectory: workDir,
+    // Pick the console port ourselves so the serial is known up-front, even
+    // when several emulators boot concurrently.
+    final port = await _findFreeEmulatorPort();
+    final serial = "emulator-$port";
+    final args = [
+      "-avd",
+      name,
+      "-port",
+      "$port",
+      "-dns-server",
+      "8.8.8.8",
+      if (coldBoot) "-no-snapshot-load",
+      if (headless) ...["-no-window", "-no-audio", "-no-boot-anim"],
+      if (readOnly) "-read-only",
+    ];
+
+    final logPath = emulatorLogPath(serial);
+    Directory(p.dirname(logPath)).createSync(recursive: true);
+    _log("[startAvd] args=${args.join(' ')} log=$logPath");
+
+    if (Platform.isWindows) {
+      String quote(String s) => "'${s.replaceAll("'", "''")}'";
+      final psCommand =
+          "\$env:ANDROID_SDK_ROOT=${quote(env['ANDROID_SDK_ROOT'] ?? '')}; "
+          "\$env:ANDROID_HOME=${quote(env['ANDROID_SDK_ROOT'] ?? '')}; "
+          "Start-Process -FilePath ${quote(emulatorPath!)} "
+          "-ArgumentList ${args.map(quote).join(',')} "
+          "-WorkingDirectory ${quote(workDir)} "
+          "-RedirectStandardOutput ${quote(logPath)} "
+          "-RedirectStandardError ${quote('$logPath.err')} "
+          "-WindowStyle Hidden";
+      _log("[startAvd] psCommand=$psCommand");
+      // Start-Process spawns the emulator as an independent process, so
+      // waiting for PowerShell itself does not block on the emulator.
+      final result = await Process.run(
+        "powershell",
+        ["-NoProfile", "-Command", psCommand],
+        environment: env,
+        workingDirectory: workDir,
+      );
+      if (result.exitCode != 0) {
+        throw AvdException(
+          "Failed to launch emulator: ${result.stderr.toString().trim()}",
         );
-        debugPrint("[startAvd] PowerShell exited with code ${result.exitCode}");
-        if (result.exitCode != 0) {
-          debugPrint("[startAvd] stderr: ${result.stderr}");
-          throw AvdException(
-            "Failed to launch emulator: ${result.stderr.toString().trim()}",
-          );
-        }
-      } else {
-        final args = ["-avd", name, "-dns-server", "8.8.8.8"];
-        if (coldBoot) args.add("-no-snapshot-load");
-        final process = await Process.start(
-          emulatorPath!,
-          args,
-          environment: env,
-          workingDirectory: workDir,
-        );
-        debugPrint("[startAvd] Process.start returned (non-Windows)");
-
-        // Collect stderr for a few seconds so we can detect early failures
-        // (e.g. missing system image, GPU problems).  We intentionally do NOT
-        // await the full process – the emulator is long-running.
-        final stderrBuf = StringBuffer();
-        final stderrSub = process.stderr
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())
-            .listen((line) {
-              debugPrint("[emulator stderr] $line");
-              stderrBuf.writeln(line);
-            });
-
-        // Also drain stdout so the pipe buffer never fills up.
-        final stdoutSub = process.stdout
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())
-            .listen((line) {
-              debugPrint("[emulator stdout] $line");
-            });
-
-        // Wait a short window and check if the process already exited
-        // (which means something went wrong immediately).
-        final earlyExit = await Future.any<int?>([
-          process.exitCode.then<int?>((c) => c),
-          Future<int?>.delayed(const Duration(seconds: 4), () => null),
-        ]);
-
-        if (earlyExit != null && earlyExit != 0) {
-          await stderrSub.cancel();
-          await stdoutSub.cancel();
-          final msg = stderrBuf.toString().trim();
-          throw AvdException(
-            "Emulator exited immediately (code $earlyExit)."
-            "${msg.isNotEmpty ? '\n$msg' : ''}",
-          );
-        }
-
-        // The emulator is still running – detach the listeners so the
-        // process keeps going in the background.
-        unawaited(stderrSub.cancel());
-        unawaited(stdoutSub.cancel());
       }
-    } catch (e, st) {
-      debugPrint("[startAvd] ERROR: $e");
-      debugPrint("[startAvd] STACK: $st");
-      rethrow;
+    } else {
+      // Detach the emulator completely (it must outlive the GUI or the CLI
+      // invocation that started it) and send its output to a log file.
+      final process = await Process.start(
+        "/bin/sh",
+        [
+          "-c",
+          r'exec "$0" "$@" > "$FLAVD_EMULATOR_LOG" 2>&1',
+          emulatorPath!,
+          ...args,
+        ],
+        environment: {...env, "FLAVD_EMULATOR_LOG": logPath},
+        workingDirectory: workDir,
+        mode: ProcessStartMode.detached,
+      );
+      _log("[startAvd] emulator pid=${process.pid}");
+
+      // Watch a short window for immediate failures (missing system image,
+      // AVD already running, GPU problems, …).
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (!_isPidAlive(process.pid) && !await _isPortInUse(port)) {
+          final tail = readEmulatorLogTail(serial);
+          throw AvdException(
+            "Emulator exited immediately."
+            "${tail.isNotEmpty ? '\n$tail' : ''}",
+          );
+        }
+      }
     }
+    return serial;
+  }
+
+  /// Waits until the emulator with [serial] reports `sys.boot_completed=1`.
+  ///
+  /// Throws [AvdException] when [timeout] elapses or the emulator dies while
+  /// booting.
+  Future<void> waitForBoot(
+    String serial, {
+    Duration timeout = const Duration(minutes: 5),
+    void Function(String message)? onProgress,
+  }) async {
+    if (adbPath == null) {
+      throw const AvdException("adb not found – cannot wait for boot.");
+    }
+    final port = _portFromSerial(serial);
+    final deadline = DateTime.now().add(timeout);
+    var announcedDevice = false;
+    var missingChecks = 0;
+
+    while (DateTime.now().isBefore(deadline)) {
+      final serials = await _adbSerials();
+      if (serials.contains(serial)) {
+        missingChecks = 0;
+        if (!announcedDevice) {
+          onProgress?.call("$serial is visible to adb, waiting for boot…");
+          announcedDevice = true;
+        }
+        if (await isBootCompleted(serial)) {
+          onProgress?.call("$serial finished booting.");
+          return;
+        }
+      } else if (port != null && !await _isPortInUse(port)) {
+        // Neither adb nor the console port knows about the emulator.  Allow
+        // a few checks of grace before concluding that it has died.
+        if (++missingChecks >= 5) {
+          final tail = readEmulatorLogTail(serial);
+          throw AvdException(
+            "Emulator $serial is not running."
+            "${tail.isNotEmpty ? '\n$tail' : ''}",
+          );
+        }
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    throw AvdException(
+      "Timed out after ${timeout.inSeconds}s waiting for $serial to boot.",
+    );
+  }
+
+  /// Whether Android on [serial] has finished booting.
+  Future<bool> isBootCompleted(String serial) async {
+    if (adbPath == null) return false;
+    final result = await Process.run(adbPath!, [
+      "-s",
+      serial,
+      "shell",
+      "getprop",
+      "sys.boot_completed",
+    ]);
+    return result.exitCode == 0 && result.stdout.toString().trim() == "1";
   }
 
   /// Sends a kill signal to the running emulator for [name].
@@ -232,7 +311,80 @@ class AvdService {
     if (port == null) {
       throw AvdException('No running emulator found for "$name".');
     }
-    await _runChecked(adbPath!, ["-s", "emulator-$port", "emu", "kill"]);
+    await stopEmulator("emulator-$port");
+  }
+
+  /// Sends a kill signal to the emulator with ADB [serial].
+  Future<void> stopEmulator(String serial) async {
+    if (adbPath == null) {
+      throw const AvdException("adb not found – cannot stop emulator.");
+    }
+    await _runChecked(adbPath!, ["-s", serial, "emu", "kill"]);
+  }
+
+  /// Where the output of the emulator with [serial] is logged.
+  String emulatorLogPath(String serial) =>
+      p.join(_homeDir, ".flavd", "logs", "$serial.log");
+
+  /// Returns the last [lines] lines of the emulator log for [serial].
+  String readEmulatorLogTail(String serial, {int lines = 20}) {
+    final file = File(emulatorLogPath(serial));
+    if (!file.existsSync()) return "";
+    final all = file
+        .readAsLinesSync()
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    return all.skip(all.length > lines ? all.length - lines : 0).join("\n");
+  }
+
+  /// Returns the first even console port in the emulator range (5554–5682)
+  /// whose console and ADB ports are both free.
+  Future<int> _findFreeEmulatorPort() async {
+    final taken = (await _adbSerials())
+        .map(_portFromSerial)
+        .whereType<int>()
+        .toSet();
+    for (var port = 5554; port <= 5682; port += 2) {
+      if (taken.contains(port)) continue;
+      if (await _isPortInUse(port) || await _isPortInUse(port + 1)) continue;
+      return port;
+    }
+    throw const AvdException("No free emulator port available (5554–5682).");
+  }
+
+  Future<bool> _isPortInUse(int port) async {
+    try {
+      final socket = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        port,
+      );
+      await socket.close();
+      return false;
+    } on SocketException {
+      return true;
+    }
+  }
+
+  bool _isPidAlive(int pid) {
+    // SIGCONT is harmless for a running process; delivery fails once the
+    // process is gone.
+    return Process.killPid(pid, ProcessSignal.sigcont);
+  }
+
+  int? _portFromSerial(String serial) {
+    final match = RegExp(r"^emulator-(\d+)$").firstMatch(serial);
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  /// The ABI matching the host CPU, so system images run without slow
+  /// cross-architecture emulation.
+  static String get hostAbi {
+    final abi = Abi.current();
+    return abi == Abi.macosArm64 ||
+            abi == Abi.linuxArm64 ||
+            abi == Abi.windowsArm64
+        ? "arm64-v8a"
+        : "x86_64";
   }
 
   // ---------------------------------------------------------------------------
@@ -253,7 +405,8 @@ class AvdService {
   ///
   /// If the system image for [apiLevel] with [tag]/[abi] is not installed, this
   /// method will install it first via sdkmanager (writes progress to
-  /// [onLog]).
+  /// [onLog]).  An existing AVD with the same [name] is replaced unless
+  /// [overwrite] is `false`, in which case an [AvdException] is thrown.
   Future<void> createAvd({
     required String name,
     required int apiLevel,
@@ -263,9 +416,14 @@ class AvdService {
     int? customDensity,
     String tag = "google_apis",
     String abi = "x86_64",
+    bool overwrite = true,
     void Function(String line)? onLog,
   }) async {
     _requireAvdManager();
+
+    if (!overwrite && (await listAvds()).any((d) => d.name == name)) {
+      throw AvdException('An AVD named "$name" already exists.');
+    }
 
     final pkg = "system-images;android-$apiLevel;$tag;$abi";
 
@@ -723,20 +881,32 @@ class AvdService {
   // Running emulator detection
   // ---------------------------------------------------------------------------
 
-  Future<Set<String>> _runningEmulatorNames() async {
-    if (adbPath == null) return {};
-    final result = await Process.run(adbPath!, ["devices", "-l"]);
-    if (result.exitCode != 0) return {};
-    final names = <String>{};
-    for (final line in result.stdout.toString().split("\n")) {
-      final match = RegExp(r"^emulator-(\d+)\s").firstMatch(line);
-      if (match == null) continue;
-      final port = int.tryParse(match.group(1)!);
+  /// Maps the AVD name of every running emulator to its ADB serial.
+  ///
+  /// When several read-only instances of one AVD run, the lowest port wins.
+  Future<Map<String, String>> runningEmulators() async {
+    final running = <String, String>{};
+    final serials = (await _adbSerials()).toList()..sort();
+    for (final serial in serials) {
+      final port = _portFromSerial(serial);
       if (port == null) continue;
       final name = await _emulatorNameForPort(port);
-      if (name != null) names.add(name);
+      if (name != null) running.putIfAbsent(name, () => serial);
     }
-    return names;
+    return running;
+  }
+
+  /// Serials of all devices currently known to ADB (any state).
+  Future<Set<String>> _adbSerials() async {
+    if (adbPath == null) return {};
+    final result = await Process.run(adbPath!, ["devices"]);
+    if (result.exitCode != 0) return {};
+    return {
+      for (final line in result.stdout.toString().split("\n"))
+        if (RegExp(r"^(\S+)\s+\S+").firstMatch(line.trim()) case final m?
+            when !line.startsWith("List of devices"))
+          m.group(1)!,
+    };
   }
 
   Future<String?> _emulatorNameForPort(int port) async {
@@ -759,19 +929,16 @@ class AvdService {
   }
 
   Future<int?> _portForEmulator(String name) async {
-    if (adbPath == null) return null;
-    final result = await Process.run(adbPath!, ["devices", "-l"]);
-    if (result.exitCode != 0) return null;
-    for (final line in result.stdout.toString().split("\n")) {
-      final match = RegExp(r"^emulator-(\d+)\s").firstMatch(line);
-      if (match == null) continue;
-      final port = int.tryParse(match.group(1)!);
-      if (port == null) continue;
-      final n = await _emulatorNameForPort(port);
-      if (n == name) return port;
-    }
-    return null;
+    final serial = (await runningEmulators())[name];
+    return serial == null ? null : _portFromSerial(serial);
   }
+
+  void _log(String message) => log?.call(message);
+
+  String get _homeDir =>
+      Platform.environment["HOME"] ??
+      Platform.environment["USERPROFILE"] ??
+      ".";
 }
 
 // ---------------------------------------------------------------------------

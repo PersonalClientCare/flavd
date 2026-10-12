@@ -30,6 +30,28 @@ class FormFactor {
     return math.sqrt(px) / density;
   }
 
+  /// Command-line identifier derived from [name] (e.g. "small-phone").
+  String get slug => name
+      .toLowerCase()
+      .replaceAll(RegExp("[^a-z0-9]+"), "-")
+      .replaceAll(RegExp(r"^-|-$"), "");
+
+  /// Looks up a built-in preset by its [slug].
+  static FormFactor? fromSlug(String slug) {
+    for (final preset in presets) {
+      if (preset.slug == slug.toLowerCase()) return preset;
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => {
+    "id": slug,
+    "name": name,
+    "width": width,
+    "height": height,
+    "density": density,
+  };
+
   @override
   String toString() => name;
 

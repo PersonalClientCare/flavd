@@ -141,10 +141,17 @@ class DeviceProvider extends ChangeNotifier {
   // Start / stop
   // ---------------------------------------------------------------------------
 
-  Future<void> startDevice(String name, {bool coldBoot = false}) async {
-    debugPrint("[startDevice] called with name=$name, coldBoot=$coldBoot");
+  Future<void> startDevice(
+    String name, {
+    bool coldBoot = false,
+    bool headless = false,
+  }) async {
+    debugPrint(
+      "[startDevice] called with name=$name, coldBoot=$coldBoot, "
+      "headless=$headless",
+    );
     try {
-      await _avdService.startAvd(name, coldBoot: coldBoot);
+      await _avdService.startAvd(name, coldBoot: coldBoot, headless: headless);
       // Give the emulator a moment to register, then refresh.
       await Future<void>.delayed(const Duration(seconds: 2));
       await refresh();

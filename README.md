@@ -26,6 +26,9 @@ emulators without needing the full Android Studio IDE.
 | **Wireless ADB** | Pair and connect to a real phone over Wi-Fi (Android 11+ wireless debugging) — manually or via QR code. |
 | **QR code pairing** | Generate a scannable QR code that your phone can read with "Pair device with QR code" for one-tap pairing. |
 | **Start / Stop** | Launch an emulator or gracefully stop a running one. |
+| **Headless emulators** | Start an emulator without a window, audio or boot animation – from the GUI's start menu or the CLI. |
+| **CLI** | `flavd` command to list, create, start, wait for, stop and delete emulators from scripts and CI. |
+| **MCP server** | `flavd mcp` lets AI agents create and boot emulators on demand. |
 | **Delete** | Remove an AVD with a confirmation dialog. |
 | **Create device** | Guided form to create a new AVD. |
 | **Form-factor presets** | Phone, Small Phone, Tablet, Small Tablet, Foldable, TV, Wear OS, or fully custom width/height/density. |
@@ -147,6 +150,61 @@ creating the AVD.
 
 ---
 
+## Command-line interface
+
+flavd also ships a `flavd` command that manages emulators without the GUI. It is pure Dart, so it
+can be compiled into a standalone executable:
+
+```bash
+dart compile exe bin/flavd.dart -o flavd   # standalone binary
+# or run it from the repository:
+dart run flavd:flavd --help
+```
+
+```bash
+flavd options                               # API levels, form factors, tags, ABIs
+flavd create pixel --api 35 -f phone        # installs the system image if needed
+flavd start pixel --headless                # waits for boot, prints the serial
+adb -s emulator-5554 install app.apk
+flavd list                                  # name, serial, boot state
+flavd stop pixel                            # by AVD name or serial
+flavd delete pixel
+```
+
+- `--json` (before the command) prints machine-readable results on stdout; progress always goes to
+  stderr. Errors exit with status `1`, usage errors with `64`.
+- `start` picks a free console port itself, so the serial is known even when several emulators
+  boot at once. Pass `--no-wait` to return immediately and `flavd wait <name|serial>` later.
+- `start --read-only` runs several copies of one AVD in parallel (changes are discarded). The
+  emulator requires *every* instance, including the first, to be read-only.
+- The system image ABI defaults to the host CPU (`arm64-v8a` on Apple Silicon, otherwise `x86_64`).
+- Emulator output is written to `~/.flavd/logs/<serial>.log`.
+
+### MCP server for agents
+
+`flavd mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
+Register the compiled binary with your agent, for example in Claude Code:
+
+```bash
+claude mcp add flavd -- /path/to/flavd mcp
+```
+
+| Tool | Description |
+|---|---|
+| `list_avds` | AVDs with running state, serial and boot state |
+| `list_options` | Valid API levels, form factors, tags and ABIs |
+| `create_avd` | Create an AVD (installs the system image when missing) |
+| `start_avd` | Start an AVD – headless by default – and wait for boot; returns the serial |
+| `wait_for_boot` | Wait for a running emulator to finish booting |
+| `stop_avd` | Stop an emulator by AVD name or serial |
+| `delete_avd` | Delete a stopped AVD |
+| `install_sdk` | Install the Android SDK when it is missing |
+
+Long-running calls report progress via `notifications/progress` when the client sends a
+`progressToken`.
+
+---
+
 ## Connecting a real phone via Wireless ADB
 
 flavd supports connecting physical Android devices over Wi-Fi using Android 11+
@@ -202,6 +260,9 @@ home screen. USB-connected devices are shown but cannot be disconnected from the
 ## Project structure
 
 ```
+bin/
+└── flavd.dart                     CLI entry point (`flavd`)
+
 lib/
 ├── main.dart                      Entry point
 ├── app.dart                       MaterialApp + provider wiring
@@ -210,6 +271,11 @@ lib/
 │   ├── avd_device.dart            Data class for an AVD
 │   ├── form_factor.dart           Form-factor presets
 │   └── api_level.dart             Supported API levels
+├── cli/                           Flutter-free; shared by the CLI and MCP server
+│   ├── emulator_manager.dart      High-level emulator operations
+│   ├── flavd_cli.dart             Command-line commands
+│   ├── mcp_server.dart            MCP stdio server
+│   └── version.dart               Version reported by the CLI
 ├── services/
 │   ├── avd_service.dart           Wraps avdmanager / emulator / adb
 │   └── sdk_installer_service.dart Downloads & installs the Android SDK
@@ -226,7 +292,8 @@ lib/
     └── qr_painter_widget.dart      QR code renderer using the `qr` package
 
 test/
-└── flavd_test.dart                Unit tests for models and service parsing
+├── flavd_test.dart                Unit tests for models and service parsing
+└── cli_test.dart                  Unit tests for the CLI and MCP server
 ```
 
 ---

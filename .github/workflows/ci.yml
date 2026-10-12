@@ -25,3 +25,8 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+      # Fails if the CLI (transitively) imports Flutter, which would break
+      # standalone builds of the `flavd` executable.
+      - name: Build CLI
+        run: dart compile exe bin/flavd.dart -o build/flavd

@@ -1,7 +1,7 @@
 name: flavd
 description: A Flutter GUI for managing Android Virtual Devices (AVDs)
 publish_to: "none"
-version: 1.0.0+1
+version: 2.0.0+1
 
 environment:
   sdk: ">=3.10.0 <4.0.0"
@@ -9,10 +9,15 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  args: ^2.7.0
+  meta: ^1.17.0
   provider: ^6.1.2
   path: ^1.9.0
   flutter_launcher_icons: ^0.14.4
   qr: ^3.0.2
+
+executables:
+  flavd:
 
 dev_dependencies:
   flutter_test:
