@@ -9,6 +9,7 @@ class DeviceCard extends StatelessWidget {
     required this.device,
     required this.onStart,
     required this.onColdBoot,
+    required this.onStartHeadless,
     required this.onStop,
     required this.onDelete,
     this.onEditCamera,
@@ -17,6 +18,7 @@ class DeviceCard extends StatelessWidget {
   final AvdDevice device;
   final VoidCallback onStart;
   final VoidCallback onColdBoot;
+  final VoidCallback onStartHeadless;
   final VoidCallback onStop;
   final VoidCallback onDelete;
   final VoidCallback? onEditCamera;
@@ -71,6 +73,7 @@ class DeviceCard extends StatelessWidget {
                     color: colorScheme.primary,
                     onStart: onStart,
                     onColdBoot: onColdBoot,
+                    onStartHeadless: onStartHeadless,
                   ),
                 const SizedBox(width: 4),
                 if (onEditCamera != null)
@@ -185,18 +188,20 @@ class _ActionButton extends StatelessWidget {
 
 // ---------------------------------------------------------------------------
 
-enum _StartOption { start, coldBoot }
+enum _StartOption { start, coldBoot, headless }
 
 class _StartMenuButton extends StatelessWidget {
   const _StartMenuButton({
     required this.color,
     required this.onStart,
     required this.onColdBoot,
+    required this.onStartHeadless,
   });
 
   final Color color;
   final VoidCallback onStart;
   final VoidCallback onColdBoot;
+  final VoidCallback onStartHeadless;
 
   @override
   Widget build(BuildContext context) {
@@ -209,6 +214,8 @@ class _StartMenuButton extends StatelessWidget {
             onStart();
           case _StartOption.coldBoot:
             onColdBoot();
+          case _StartOption.headless:
+            onStartHeadless();
         }
       },
       itemBuilder: (_) => const [
@@ -226,6 +233,15 @@ class _StartMenuButton extends StatelessWidget {
           child: ListTile(
             leading: Icon(Icons.restart_alt),
             title: Text("Cold Boot"),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+        ),
+        PopupMenuItem(
+          value: _StartOption.headless,
+          child: ListTile(
+            leading: Icon(Icons.visibility_off_outlined),
+            title: Text("Start Headless"),
             dense: true,
             contentPadding: EdgeInsets.zero,
           ),

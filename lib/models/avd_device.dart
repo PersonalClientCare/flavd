@@ -9,6 +9,7 @@ class AvdDevice {
     this.tagAbi,
     this.sdcard,
     this.isRunning = false,
+    this.serial,
   });
 
   final String name;
@@ -34,6 +35,9 @@ class AvdDevice {
   /// Whether the emulator is currently running.
   final bool isRunning;
 
+  /// ADB serial (e.g. "emulator-5554") while the emulator is running.
+  final String? serial;
+
   AvdDevice copyWith({
     String? name,
     String? device,
@@ -43,6 +47,7 @@ class AvdDevice {
     String? tagAbi,
     String? sdcard,
     bool? isRunning,
+    String? serial,
   }) {
     return AvdDevice(
       name: name ?? this.name,
@@ -53,8 +58,21 @@ class AvdDevice {
       tagAbi: tagAbi ?? this.tagAbi,
       sdcard: sdcard ?? this.sdcard,
       isRunning: isRunning ?? this.isRunning,
+      serial: serial ?? this.serial,
     );
   }
+
+  Map<String, Object?> toJson() => {
+    "name": name,
+    "device": device,
+    "path": path,
+    "target": target,
+    "basedOn": basedOn,
+    "tagAbi": tagAbi,
+    "sdcard": sdcard,
+    "isRunning": isRunning,
+    "serial": serial,
+  };
 
   @override
   String toString() => "AvdDevice(name: $name, running: $isRunning)";

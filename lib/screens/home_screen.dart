@@ -175,6 +175,10 @@ class _CombinedDeviceList extends StatelessWidget {
         device.name,
         coldBoot: true,
       ),
+      onStartHeadless: () => context.read<DeviceProvider>().startDevice(
+        device.name,
+        headless: true,
+      ),
       onStop: () => context.read<DeviceProvider>().stopDevice(device.name),
       onDelete: () => _confirmDelete(context, device.name),
       onEditCamera: () => _showCameraDialog(context, device.name),

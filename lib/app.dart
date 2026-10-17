@@ -49,7 +49,7 @@ class FlavdApp extends StatelessWidget {
 
 /// Creates the top-level [DeviceProvider] with its dependencies wired in.
 ChangeNotifierProvider<DeviceProvider> buildProviders(Widget child) {
-  final avdService = AvdService();
+  final avdService = AvdService(log: debugPrint);
   final sdkInstaller = SdkInstallerService();
 
   return ChangeNotifierProvider<DeviceProvider>(
