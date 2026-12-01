@@ -7,14 +7,18 @@ import "package:meta/meta.dart";
 import "package:path/path.dart" as p;
 
 import "package:flavd/models/adb_device.dart";
+import "package:flavd/models/avd_config.dart";
 import "package:flavd/models/avd_device.dart";
 import "package:flavd/models/form_factor.dart";
+import "package:flavd/models/qr_pairing.dart";
 
 /// Wraps the Android command-line tools (`avdmanager`, `emulator`, `sdkmanager`).
 ///
 /// All methods throw [AvdException] on failure.
 class AvdService {
   AvdService({this.log});
+
+  static final _avdNamePattern = RegExp(r"^[A-Za-z0-9._-]+$");
 
   /// Receives diagnostic messages.  The GUI wires this to `debugPrint`; the
   /// CLI writes to stderr so stdout stays machine-readable.
@@ -398,6 +402,174 @@ class AvdService {
   }
 
   // ---------------------------------------------------------------------------
+  // Edit
+  // ---------------------------------------------------------------------------
+
+  /// Reads the editable settings of AVD [name] from its config.ini.
+  ///
+  /// Throws [AvdException] when config.ini does not exist.
+  Future<AvdConfig> readAvdConfig(String name) async {
+    final file = _configFile(name);
+    if (!file.existsSync()) {
+      throw AvdException("config.ini not found for \"$name\" at ${file.path}.");
+    }
+    return AvdConfig.fromIni(parseIni(await file.readAsString()));
+  }
+
+  /// Applies [config] to AVD [name] and optionally renames it to [newName].
+  ///
+  /// Only fields that are set in [config] and differ from the current
+  /// config.ini are written. The AVD must not be running, the internal storage
+  /// can only grow, and [newName] must be a valid, unused AVD name. All checks
+  /// run before anything is written.
+  Future<void> updateAvd(
+    String name, {
+    required AvdConfig config,
+    String? newName,
+    void Function(String line)? onLog,
+  }) async {
+    _requireAvdManager();
+
+    final existingNames = (await listAvds()).map((d) => d.name).toSet();
+    if (!existingNames.contains(name)) {
+      throw AvdException('No AVD named "$name".');
+    }
+    if ((await runningEmulators()).containsKey(name)) {
+      throw AvdException('Stop "$name" before editing it.');
+    }
+    if (newName != null && newName != name) {
+      if (!_avdNamePattern.hasMatch(newName)) {
+        throw AvdException(
+          'Invalid AVD name "$newName". Use only letters, digits, ".", "_" and "-".',
+        );
+      }
+      if (existingNames.contains(newName)) {
+        throw AvdException('An AVD named "$newName" already exists.');
+      }
+    }
+
+    final configFile = _configFile(name);
+    if (!configFile.existsSync()) {
+      throw AvdException(
+        "config.ini not found for \"$name\" at ${configFile.path}.",
+      );
+    }
+    final text = await configFile.readAsString();
+    final ini = parseIni(text);
+    final current = AvdConfig.fromIni(ini);
+
+    _requirePositive("Width", config.width);
+    _requirePositive("Height", config.height);
+    _requirePositive("Density", config.density);
+    _requirePositive("RAM", config.ramMb);
+    _requirePositive("CPU cores", config.cpuCores);
+    _requirePositive("Storage", config.storageMb);
+
+    final targetStorage = config.storageMb;
+    final currentStorage = current.storageMb;
+    if (targetStorage != null &&
+        currentStorage != null &&
+        targetStorage < currentStorage) {
+      throw AvdException(
+        "Internal storage can only be increased (currently $currentStorage MB).",
+      );
+    }
+
+    final updates = <String, String>{};
+
+    final width = config.width;
+    final height = config.height;
+    final density = config.density;
+    final sizeChanged =
+        (width != null && width != current.width) ||
+        (height != null && height != current.height);
+    if (width != null && width != current.width) {
+      updates["hw.lcd.width"] = "$width";
+    }
+    if (height != null && height != current.height) {
+      updates["hw.lcd.height"] = "$height";
+    }
+    if (density != null && density != current.density) {
+      updates["hw.lcd.density"] = "$density";
+    }
+    final effectiveWidth = width ?? current.width;
+    final effectiveHeight = height ?? current.height;
+    if (sizeChanged && effectiveWidth != null && effectiveHeight != null) {
+      updates["skin.name"] = "${effectiveWidth}x$effectiveHeight";
+      // A skin directory would override the new resolution, so disable it.
+      if (ini.containsKey("skin.path")) {
+        updates["skin.path"] = "_no_skin";
+      }
+    }
+
+    final ram = config.ramMb;
+    if (ram != null && ram != current.ramMb) {
+      updates["hw.ramSize"] = "$ram";
+    }
+
+    final cores = config.cpuCores;
+    if (cores != null && cores != current.cpuCores) {
+      updates["hw.cpu.ncore"] = "$cores";
+    }
+
+    if (targetStorage != null && targetStorage != currentStorage) {
+      updates["disk.dataPartition.size"] = "${targetStorage}M";
+    }
+
+    final gpuMode = config.gpuMode;
+    if (gpuMode != null && gpuMode != current.gpuMode) {
+      updates["hw.gpu.mode"] = gpuMode;
+      updates["hw.gpu.enabled"] = "yes";
+    }
+
+    final keyboard = config.hardwareKeyboard;
+    if (keyboard != null && keyboard != current.hardwareKeyboard) {
+      updates["hw.keyboard"] = keyboard ? "yes" : "no";
+    }
+
+    final coldBoot = config.coldBoot;
+    if (coldBoot != null && coldBoot != current.coldBoot) {
+      updates["fastboot.forceColdBoot"] = coldBoot ? "yes" : "no";
+      updates["fastboot.forceFastBoot"] = coldBoot ? "no" : "yes";
+    }
+
+    final frontCamera = config.frontCamera;
+    if (frontCamera != null && frontCamera != current.frontCamera) {
+      updates["hw.camera.front"] = frontCamera;
+    }
+
+    final backCamera = config.backCamera;
+    if (backCamera != null && backCamera != current.backCamera) {
+      updates["hw.camera.back"] = backCamera;
+    }
+
+    final orientation = config.orientation;
+    if (orientation != null && orientation != current.orientation) {
+      updates["hw.initialOrientation"] = orientation;
+    }
+
+    final updated = updateIni(text, updates);
+    if (updated != text) {
+      await configFile.writeAsString(updated);
+      for (final entry in updates.entries) {
+        onLog?.call("Set ${entry.key}=${entry.value}");
+      }
+    }
+
+    if (newName != null && newName != name) {
+      await _runChecked(avdManagerPath!, [
+        "move",
+        "avd",
+        "-n",
+        name,
+        "-r",
+        newName,
+      ]);
+      onLog?.call('Renamed "$name" to "$newName".');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Create
   // ---------------------------------------------------------------------------
 
@@ -655,43 +827,56 @@ class AvdService {
     int density,
     void Function(String)? onLog,
   ) async {
-    final home =
-        Platform.environment["HOME"] ??
-        Platform.environment["USERPROFILE"] ??
-        ".";
-    final configPath = p.join(
-      home,
-      ".android",
-      "avd",
-      "$avdName.avd",
-      "config.ini",
-    );
-    final file = File(configPath);
+    final file = _configFile(avdName);
     if (!file.existsSync()) {
       onLog?.call(
-        "Warning: config.ini not found at $configPath – skipping form-factor override.",
+        "Warning: config.ini not found at ${file.path} – skipping form-factor override.",
       );
       return;
     }
 
-    var contents = file.readAsStringSync();
+    final contents = file.readAsStringSync();
+    final updated = updateIni(contents, {
+      "hw.lcd.width": "$width",
+      "hw.lcd.height": "$height",
+      "hw.lcd.density": "$density",
+      "skin.name": "${width}x$height",
+    });
+    if (updated != contents) file.writeAsStringSync(updated);
+    onLog?.call("Applied form-factor: ${width}x$height @ ${density}dpi");
+  }
 
-    void setKey(String key, String value) {
-      final pattern = RegExp("^$key=.*", multiLine: true);
-      if (pattern.hasMatch(contents)) {
-        contents = contents.replaceAll(pattern, "$key=$value");
-      } else {
-        contents += "\n$key=$value\n";
+  /// The config.ini of AVD [name].
+  File _configFile(String name) => File(p.join(_avdDir(name), "config.ini"));
+
+  /// Directory of AVD [name]. Uses the `path=` entry of `<avdHome>/<name>.ini`
+  /// when that directory exists, otherwise `<avdHome>/<name>.avd`.
+  String _avdDir(String name) {
+    final iniFile = File(p.join(_avdHome, "$name.ini"));
+    if (iniFile.existsSync()) {
+      final path = parseIni(iniFile.readAsStringSync())["path"];
+      if (path != null && path.isNotEmpty && Directory(path).existsSync()) {
+        return path;
       }
     }
+    return p.join(_avdHome, "$name.avd");
+  }
 
-    setKey("hw.lcd.width", "$width");
-    setKey("hw.lcd.height", "$height");
-    setKey("hw.lcd.density", "$density");
-    setKey("skin.name", "${width}x$height");
+  /// The AVD home directory: `$ANDROID_AVD_HOME`, else
+  /// `$ANDROID_USER_HOME/avd`, else `~/.android/avd`.
+  String get _avdHome {
+    final env = Platform.environment;
+    final avdHome = env["ANDROID_AVD_HOME"];
+    if (avdHome != null && avdHome.isNotEmpty) return avdHome;
+    final userHome = env["ANDROID_USER_HOME"];
+    if (userHome != null && userHome.isNotEmpty) return p.join(userHome, "avd");
+    return p.join(_homeDir, ".android", "avd");
+  }
 
-    file.writeAsStringSync(contents);
-    onLog?.call("Applied form-factor: ${width}x$height @ ${density}dpi");
+  void _requirePositive(String label, int? value) {
+    if (value != null && value <= 0) {
+      throw AvdException("$label must be greater than 0.");
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -805,14 +990,68 @@ class AvdService {
     return devices;
   }
 
+  /// Lists services discovered over mDNS by `adb mdns services`.
+  ///
+  /// Returns an empty list when adb is missing or the command fails.
+  Future<List<MdnsService>> listMdnsServices() async {
+    if (adbPath == null) return [];
+    final result = await Process.run(adbPath!, [
+      "mdns",
+      "services",
+    ], environment: _sdkEnv);
+    if (result.exitCode != 0) return [];
+    return parseMdnsServicesOutput(result.stdout.toString());
+  }
+
+  /// Parses the output of `adb mdns services`.
+  ///
+  /// Each service line is tab-separated: `name<TAB>type<TAB>host:port`.
+  @visibleForTesting
+  List<MdnsService> parseMdnsServicesOutput(String output) {
+    final services = <MdnsService>[];
+    for (final raw in output.split("\n")) {
+      final line = raw.trim();
+      if (line.isEmpty || line.startsWith("List of discovered")) continue;
+
+      var fields = line.split("\t");
+      if (fields.length < 3) fields = line.split(RegExp(r"\s+"));
+      if (fields.length < 3) continue;
+
+      final name = fields[0].trim();
+      // Older adb versions append a trailing "." to the service type.
+      var type = fields[1].trim();
+      if (type.endsWith(".")) type = type.substring(0, type.length - 1);
+      final address = fields[2].trim();
+
+      final colon = address.lastIndexOf(":");
+      if (colon <= 0) continue;
+      final host = address.substring(0, colon);
+      final port = int.tryParse(address.substring(colon + 1));
+      if (port == null) continue;
+
+      services.add(MdnsService(name: name, type: type, host: host, port: port));
+    }
+    return services;
+  }
+
+  /// Extracts the auto-connect GUID from `adb pair` output, e.g.
+  /// `Successfully paired to 192.168.1.42:41234 [guid=adb-R5CR10-xyz]`.
+  @visibleForTesting
+  String? parsePairGuid(String output) {
+    return RegExp(r"guid=([^\]\s]+)").firstMatch(output)?.group(1);
+  }
+
   /// Pairs with a device using Android 11+ wireless debugging.
   ///
   /// [host] is the IP address, [port] is the pairing port shown on the phone,
-  /// and [code] is the 6-digit pairing code.  Returns the raw ADB output.
+  /// and [code] is the 6-digit pairing code.  After a successful pairing the
+  /// device is connected automatically (see [_ensureConnected]); returns a
+  /// human-readable status message.
   Future<String> pairDevice({
     required String host,
     required int port,
     required String code,
+    void Function(String message)? onProgress,
   }) async {
     if (adbPath == null) {
       throw const AvdException("adb not found – cannot pair device.");
@@ -837,7 +1076,124 @@ class AvdService {
         "Pairing failed: ${output.isNotEmpty ? output : 'unknown error'}",
       );
     }
-    return output;
+    return _ensureConnected(
+      host: host,
+      pairOutput: output,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Waits for the paired device to show up as connected, falling back to an
+  /// mDNS connect service. Never throws for a missing connection: pairing has
+  /// already succeeded, so the caller gets a hint instead.
+  Future<String> _ensureConnected({
+    required String host,
+    required String pairOutput,
+    void Function(String)? onProgress,
+  }) async {
+    onProgress?.call("Paired. Waiting for the device to connect…");
+    final guid = parsePairGuid(pairOutput);
+
+    // adb auto-connects paired devices via mDNS. Poll `adb devices` rather
+    // than calling `adb connect` eagerly, which would create a duplicate.
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 1));
+      for (final device in await listAdbDevices()) {
+        final matches =
+            (guid != null && device.serial.startsWith(guid)) ||
+            device.serial.startsWith("$host:");
+        if (device.state == AdbDeviceState.device && matches) {
+          return "Connected to ${device.displayName} (${device.serial})";
+        }
+      }
+    }
+
+    // Not visible as a device yet: look for an mDNS connect service instead.
+    final services = await listMdnsServices();
+    MdnsService? connectService;
+    for (final s in services) {
+      if (s.isConnect && (s.name == guid || s.host == host)) {
+        connectService = s;
+        break;
+      }
+    }
+    if (connectService != null) {
+      final s = connectService;
+      onProgress?.call("Connecting to ${s.host}:${s.port}…");
+      await connectDevice(host: s.host, port: s.port);
+      return "Connected to ${s.host}:${s.port}";
+    }
+
+    return "Paired successfully, but the device did not connect automatically. "
+        "Use \"Connect by address\" with the port shown under Wireless debugging.";
+  }
+
+  /// Waits for a phone to scan [session]'s QR code, pairs, and connects it.
+  ///
+  /// Polls mDNS for the pairing service advertised under the session's
+  /// service name until [timeout] elapses. Throws [OperationCancelledException]
+  /// when [isCancelled] reports true.
+  Future<String> pairDeviceViaQr({
+    required QrPairingSession session,
+    void Function(String message)? onProgress,
+    bool Function()? isCancelled,
+    Duration timeout = const Duration(minutes: 2),
+  }) async {
+    if (adbPath == null) {
+      throw const AvdException("adb not found – cannot pair device.");
+    }
+
+    final check = await Process.run(adbPath!, [
+      "mdns",
+      "check",
+    ], environment: _sdkEnv);
+    final checkOutput = "${check.stdout}\n${check.stderr}".trim();
+    final lower = checkOutput.toLowerCase();
+    if (check.exitCode != 0 ||
+        lower.contains("error") ||
+        lower.contains("unavailable")) {
+      throw AvdException(
+        "ADB mDNS discovery is unavailable – QR pairing needs it. "
+        "Use pairing code instead. ($checkOutput)",
+      );
+    }
+
+    onProgress?.call("Waiting for the phone to scan the QR code…");
+    final stopwatch = Stopwatch()..start();
+    while (stopwatch.elapsed < timeout) {
+      if (isCancelled?.call() == true) {
+        throw const OperationCancelledException();
+      }
+
+      // Polls run sequentially: the next one starts only after this completes.
+      final services = await listMdnsServices();
+      MdnsService? pairingService;
+      for (final s in services) {
+        if (s.isPairing && s.name == session.serviceName) {
+          pairingService = s;
+          break;
+        }
+      }
+
+      if (pairingService != null) {
+        final s = pairingService;
+        onProgress?.call("Pairing with ${s.host}:${s.port}…");
+        if (isCancelled?.call() == true) {
+          throw const OperationCancelledException();
+        }
+        return pairDevice(
+          host: s.host,
+          port: s.port,
+          code: session.password,
+          onProgress: onProgress,
+        );
+      }
+
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    throw const AvdException(
+      "Timed out waiting for the phone to scan the QR code.",
+    );
   }
 
   /// Connects to a device over TCP/IP wireless ADB.
@@ -950,4 +1306,9 @@ class AvdException implements Exception {
   final String message;
   @override
   String toString() => "AvdException: $message";
+}
+
+/// Thrown when a long-running operation is cancelled by the caller.
+class OperationCancelledException implements Exception {
+  const OperationCancelledException();
 }

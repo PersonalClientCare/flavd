@@ -3,6 +3,8 @@ import "dart:convert";
 
 import "package:flavd/cli/emulator_manager.dart";
 import "package:flavd/cli/version.dart";
+import "package:flavd/models/avd_config.dart";
+import "package:flavd/models/form_factor.dart";
 import "package:flavd/services/avd_service.dart";
 
 /// A Model Context Protocol server exposing flavd's emulator management as
@@ -179,6 +181,33 @@ class McpServer {
           ...result,
           "log": log.length > 20 ? log.sublist(log.length - 20) : log,
         };
+      case "edit_avd":
+        final log = <String>[];
+        final result = await manager.edit(
+          _string(args, "name", required: true)!,
+          rename: _string(args, "rename"),
+          formFactor: _string(args, "form_factor"),
+          width: _int(args, "width"),
+          height: _int(args, "height"),
+          density: _int(args, "density"),
+          ramMb: _int(args, "ram_mb"),
+          cpuCores: _int(args, "cpu_cores"),
+          storageMb: _int(args, "storage_mb"),
+          gpuMode: _string(args, "gpu_mode"),
+          hardwareKeyboard: _bool(args, "hardware_keyboard"),
+          coldBoot: _bool(args, "cold_boot"),
+          frontCamera: _string(args, "front_camera"),
+          backCamera: _string(args, "back_camera"),
+          orientation: _string(args, "orientation"),
+          onLog: (line) {
+            log.add(line);
+            onProgress(line);
+          },
+        );
+        return {
+          ...result,
+          "log": log.length > 20 ? log.sublist(log.length - 20) : log,
+        };
       case "start_avd":
         return manager.start(
           _string(args, "name", required: true)!,
@@ -215,7 +244,9 @@ class McpServer {
     "description": "Maximum seconds to wait for boot (default 300).",
   };
 
-  static const tools = <Map<String, Object?>>[
+  static final _formFactorSlugs = [for (final f in FormFactor.presets) f.slug];
+
+  static final tools = <Map<String, Object?>>[
     {
       "name": "list_avds",
       "title": "List emulators",
@@ -285,6 +316,76 @@ class McpServer {
         "readOnlyHint": false,
         "destructiveHint": false,
         "openWorldHint": true,
+      },
+    },
+    {
+      "name": "edit_avd",
+      "title": "Edit emulator",
+      "description":
+          "Rename an AVD or change its screen size and density, RAM, CPU "
+          "cores, storage, GPU mode, keyboard, cameras, orientation and boot "
+          "mode. Only the given settings change. With no changes given, returns "
+          "the current settings. The AVD must be stopped, and its storage can "
+          "only grow. API level and ABI are fixed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "description": "AVD name."},
+          "rename": {"type": "string", "description": "New AVD name."},
+          "form_factor": {
+            "type": "string",
+            "enum": _formFactorSlugs,
+            "description":
+                "Preset that sets width, height and density. Explicit "
+                "width, height and density take precedence.",
+          },
+          "width": {"type": "integer", "description": "Screen width in px."},
+          "height": {"type": "integer", "description": "Screen height in px."},
+          "density": {
+            "type": "integer",
+            "description": "Screen density in dpi.",
+          },
+          "ram_mb": {"type": "integer", "description": "RAM in MB."},
+          "cpu_cores": {"type": "integer", "description": "CPU core count."},
+          "storage_mb": {
+            "type": "integer",
+            "description": "Data partition size in MB (can only grow).",
+          },
+          "gpu_mode": {
+            "type": "string",
+            "enum": AvdConfig.gpuModes,
+            "description": "GPU rendering mode.",
+          },
+          "hardware_keyboard": {
+            "type": "boolean",
+            "description": "Enable the hardware keyboard.",
+          },
+          "cold_boot": {
+            "type": "boolean",
+            "description": "Start without the quick-boot snapshot by default.",
+          },
+          "front_camera": {
+            "type": "string",
+            "enum": AvdConfig.frontCameraOptions,
+            "description": "Front camera source.",
+          },
+          "back_camera": {
+            "type": "string",
+            "enum": AvdConfig.backCameraOptions,
+            "description": "Back camera source.",
+          },
+          "orientation": {
+            "type": "string",
+            "enum": AvdConfig.orientations,
+            "description": "Default orientation.",
+          },
+        },
+        "required": ["name"],
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false,
       },
     },
     {

@@ -1,10 +1,10 @@
 import "package:flutter/material.dart";
-import "package:flutter/services.dart";
 import "package:provider/provider.dart";
 
 import "package:flavd/models/api_level.dart";
 import "package:flavd/models/form_factor.dart";
 import "package:flavd/providers/device_provider.dart";
+import "package:flavd/widgets/form_factor_picker.dart";
 import "package:flavd/widgets/log_output_widget.dart";
 
 /// Screen for creating a new Android Virtual Device.
@@ -69,15 +69,7 @@ class _CreateDeviceScreenState extends State<CreateDeviceScreen> {
                       hintText: "e.g. My_Pixel_Device",
                       border: OutlineInputBorder(),
                     ),
-                    validator: (v) {
-                      if (v == null || v.trim().isEmpty) {
-                        return "Please enter a device name.";
-                      }
-                      if (!RegExp(r"^[A-Za-z0-9_.-]+$").hasMatch(v.trim())) {
-                        return "Only letters, numbers, underscores, hyphens and dots are allowed.";
-                      }
-                      return null;
-                    },
+                    validator: validateAvdName,
                   ),
                   const SizedBox(height: 24),
 
@@ -106,7 +98,7 @@ class _CreateDeviceScreenState extends State<CreateDeviceScreen> {
                   // ----- Form Factor -----
                   const _SectionTitle(title: "Form Factor"),
                   const SizedBox(height: 8),
-                  _FormFactorGrid(
+                  FormFactorGrid(
                     selected: _selectedFormFactor,
                     onSelected: (f) => setState(() => _selectedFormFactor = f),
                   ),
@@ -114,7 +106,7 @@ class _CreateDeviceScreenState extends State<CreateDeviceScreen> {
                   // ----- Custom size fields -----
                   if (_selectedFormFactor.isCustom) ...[
                     const SizedBox(height: 16),
-                    _CustomSizeFields(
+                    CustomSizeFields(
                       widthController: _widthController,
                       heightController: _heightController,
                       densityController: _densityController,
@@ -221,127 +213,6 @@ class _SectionTitle extends StatelessWidget {
       style: Theme.of(
         context,
       ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-
-class _FormFactorGrid extends StatelessWidget {
-  const _FormFactorGrid({required this.selected, required this.onSelected});
-
-  final FormFactor selected;
-  final ValueChanged<FormFactor> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: FormFactor.presets.map((f) {
-        final isSelected = selected.name == f.name;
-        return ChoiceChip(
-          label: Text(f.name),
-          selected: isSelected,
-          avatar: Icon(_iconForFormFactor(f), size: 18),
-          onSelected: (_) => onSelected(f),
-        );
-      }).toList(),
-    );
-  }
-
-  IconData _iconForFormFactor(FormFactor f) {
-    if (f.isCustom) return Icons.tune;
-    if (f.name.contains("Tablet")) return Icons.tablet_android;
-    if (f.name.contains("TV")) return Icons.tv;
-    if (f.name.contains("Wear")) return Icons.watch;
-    if (f.name.contains("Foldable")) return Icons.tablet_android;
-    return Icons.smartphone;
-  }
-}
-
-// ---------------------------------------------------------------------------
-
-class _CustomSizeFields extends StatelessWidget {
-  const _CustomSizeFields({
-    required this.widthController,
-    required this.heightController,
-    required this.densityController,
-  });
-
-  final TextEditingController widthController;
-  final TextEditingController heightController;
-  final TextEditingController densityController;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: .start,
-      children: [
-        Text(
-          "Custom Display Settings",
-          style: Theme.of(context).textTheme.labelLarge,
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: _NumberField(
-                controller: widthController,
-                label: "Width (px)",
-                hint: "1080",
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _NumberField(
-                controller: heightController,
-                label: "Height (px)",
-                hint: "1920",
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _NumberField(
-                controller: densityController,
-                label: "Density (dpi)",
-                hint: "420",
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _NumberField extends StatelessWidget {
-  const _NumberField({
-    required this.controller,
-    required this.label,
-    required this.hint,
-  });
-
-  final TextEditingController controller;
-  final String label;
-  final String hint;
-
-  @override
-  Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        border: const OutlineInputBorder(),
-      ),
-      keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-      validator: (v) {
-        final n = int.tryParse(v ?? "");
-        if (n == null || n <= 0) return "Enter a positive integer.";
-        return null;
-      },
     );
   }
 }

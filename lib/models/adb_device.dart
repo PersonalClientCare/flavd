@@ -23,8 +23,11 @@ class AdbDevice {
   /// Current device state.
   final AdbDeviceState state;
 
-  /// Whether this device is connected over TCP/IP (wireless).
-  bool get isWireless => RegExp(r"^\d+\.\d+\.\d+\.\d+:\d+$").hasMatch(serial);
+  /// Whether this device is connected over TCP/IP (wireless), either by
+  /// address or through an mDNS auto-connect after QR / code pairing.
+  bool get isWireless =>
+      RegExp(r"^\d+\.\d+\.\d+\.\d+:\d+$").hasMatch(serial) ||
+      serial.contains("._adb-tls-connect._tcp");
 
   /// A human-friendly display name.
   String get displayName {
@@ -51,6 +54,37 @@ class AdbDevice {
   @override
   String toString() =>
       "AdbDevice(serial: $serial, model: $model, state: $state)";
+}
+
+/// A service discovered by `adb mdns services`.
+class MdnsService {
+  const MdnsService({
+    required this.name,
+    required this.type,
+    required this.host,
+    required this.port,
+  });
+
+  /// The service instance name (e.g. "adb-R5CR10ABCDE-xyz123").
+  final String name;
+
+  /// The DNS-SD service type (e.g. "_adb-tls-pairing._tcp").
+  final String type;
+
+  /// The IP address or host the service is reachable at.
+  final String host;
+
+  /// The TCP port the service is listening on.
+  final int port;
+
+  /// Whether this is a pairing service (phone waiting for a pairing request).
+  bool get isPairing => type.startsWith("_adb-tls-pairing._tcp");
+
+  /// Whether this is a connect service (phone ready for `adb connect`).
+  bool get isConnect => type.startsWith("_adb-tls-connect._tcp");
+
+  @override
+  String toString() => "MdnsService($name, $type, $host:$port)";
 }
 
 /// Possible states for an ADB device.

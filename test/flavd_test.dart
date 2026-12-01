@@ -1,3 +1,5 @@
+import "dart:math";
+
 import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:qr/qr.dart";
@@ -6,6 +8,7 @@ import "package:flavd/models/adb_device.dart";
 import "package:flavd/models/avd_device.dart";
 import "package:flavd/models/form_factor.dart";
 import "package:flavd/models/api_level.dart";
+import "package:flavd/models/qr_pairing.dart";
 import "package:flavd/services/avd_service.dart";
 import "package:flavd/widgets/qr_painter_widget.dart";
 
@@ -556,6 +559,13 @@ Available Android Virtual Devices:
       expect(d.isWireless, isFalse);
     });
 
+    test("isWireless returns true for mDNS connect serials", () {
+      const d = AdbDevice(
+        serial: "adb-R5CR10ABCDE-xyz123._adb-tls-connect._tcp",
+      );
+      expect(d.isWireless, isTrue);
+    });
+
     test("displayName returns model when available", () {
       const d = AdbDevice(serial: "192.168.1.42:5555", model: "Pixel_6");
       expect(d.displayName, "Pixel_6");
@@ -731,6 +741,17 @@ List of devices attached
       expect(devices.first.transportId, "3");
       expect(devices.first.state, AdbDeviceState.device);
       expect(devices.first.isWireless, isTrue);
+    });
+
+    test("parses mDNS connect serial as a wireless device", () {
+      const output = """
+List of devices attached
+adb-R5CR10ABCDE-xyz123._adb-tls-connect._tcp device product:oriole model:Pixel_6 transport_id:5
+""";
+      final devices = svc.parseAdbDevicesOutput(output);
+      expect(devices.length, 1);
+      expect(devices.first.isWireless, isTrue);
+      expect(devices.first.model, "Pixel_6");
     });
 
     test("parses single USB device", () {
@@ -935,110 +956,98 @@ emulator-5556          device product:sdk_gphone model:sdk_gphone transport_id:4
   });
 
   // ---------------------------------------------------------------------------
-  // QR pairing payload format
+  // QrPairingSession
   // ---------------------------------------------------------------------------
-  group("QR pairing payload format", () {
-    /// Builds the same payload string that [_WirelessAdbScreenState] builds.
-    String buildQrPayload({
-      required String password,
-      String serviceName = "adb-flavd-pair",
-    }) {
-      return "WIFI:T:ADB;S:$serviceName;P:$password;;";
-    }
+  group("QrPairingSession", () {
+    const fixed = QrPairingSession(
+      serviceName: "flavd-abc12345",
+      password: "Secret123456",
+    );
+    const other = QrPairingSession(
+      serviceName: "flavd-zzzz0000",
+      password: "Other1234567",
+    );
 
-    test("payload has correct format with default service name", () {
-      final payload = buildQrPayload(password: "482924");
-      expect(payload, "WIFI:T:ADB;S:adb-flavd-pair;P:482924;;");
+    QrImage qrImageFor(String data) => QrImage(
+      QrCode.fromData(data: data, errorCorrectLevel: QrErrorCorrectLevel.M),
+    );
+
+    test("payload has correct format for fixed credentials", () {
+      expect(fixed.payload, "WIFI:T:ADB;S:flavd-abc12345;P:Secret123456;;");
     });
 
-    test("payload has correct format with custom service name", () {
-      final payload = buildQrPayload(
-        password: "123456",
-        serviceName: "my-device",
-      );
-      expect(payload, "WIFI:T:ADB;S:my-device;P:123456;;");
+    test("payload starts with WIFI:T:ADB; and ends with double semicolons", () {
+      expect(fixed.payload, startsWith("WIFI:T:ADB;"));
+      expect(fixed.payload, endsWith(";;"));
     });
 
-    test("payload starts with WIFI:T:ADB", () {
-      final payload = buildQrPayload(password: "000000");
-      expect(payload, startsWith("WIFI:T:ADB;"));
+    test("generate() service name is flavd- followed by 8 [a-z0-9] chars", () {
+      final session = QrPairingSession.generate();
+      expect(session.serviceName, matches(r"^flavd-[a-z0-9]{8}$"));
     });
 
-    test("payload ends with double semicolons", () {
-      final payload = buildQrPayload(password: "999999");
-      expect(payload, endsWith(";;"));
+    test("generate() password is 12 [A-Za-z0-9] chars", () {
+      final session = QrPairingSession.generate();
+      expect(session.password, matches(r"^[A-Za-z0-9]{12}$"));
     });
 
-    test("payload contains S: (service name) field", () {
-      final payload = buildQrPayload(
-        password: "111111",
-        serviceName: "test-svc",
-      );
-      expect(payload, contains("S:test-svc;"));
+    test("generate() with the same seed is deterministic", () {
+      final a = QrPairingSession.generate(Random(42));
+      final b = QrPairingSession.generate(Random(42));
+      expect(a.serviceName, b.serviceName);
+      expect(a.password, b.password);
+      expect(a.payload, b.payload);
     });
 
-    test("payload contains P: (password) field", () {
-      final payload = buildQrPayload(password: "654321");
-      expect(payload, contains("P:654321;"));
+    test("two unseeded generate() calls produce different credentials", () {
+      final a = QrPairingSession.generate();
+      final b = QrPairingSession.generate();
+      expect(a.payload, isNot(equals(b.payload)));
     });
 
-    test("payload with empty service name falls back to provided value", () {
-      // The screen defaults to "adb-flavd-pair" when empty, but the builder
-      // itself just uses whatever is passed.
-      final payload = buildQrPayload(password: "123456", serviceName: "");
-      expect(payload, "WIFI:T:ADB;S:;P:123456;;");
-    });
-
-    test("payload with long password is valid", () {
-      final payload = buildQrPayload(password: "abcdef123456789");
-      expect(payload, "WIFI:T:ADB;S:adb-flavd-pair;P:abcdef123456789;;");
+    test("serviceName and password contain no payload-reserved characters", () {
+      const reserved = [";", ":", ",", "\\", "\""];
+      for (var i = 0; i < 50; i++) {
+        final session = QrPairingSession.generate();
+        for (final value in [session.serviceName, session.password]) {
+          for (final ch in reserved) {
+            expect(
+              value,
+              isNot(contains(ch)),
+              reason: "'$value' must not contain '$ch'",
+            );
+          }
+        }
+      }
     });
 
     test("payload can be encoded as a QR code without error", () {
-      final payload = buildQrPayload(password: "482924");
       expect(
         () => QrCode.fromData(
-          data: payload,
+          data: fixed.payload,
           errorCorrectLevel: QrErrorCorrectLevel.M,
         ),
         returnsNormally,
       );
     });
 
-    test("QR code from payload produces valid image", () {
-      final payload = buildQrPayload(password: "482924");
-      final qrCode = QrCode.fromData(
-        data: payload,
-        errorCorrectLevel: QrErrorCorrectLevel.M,
-      );
-      final qrImage = QrImage(qrCode);
-      expect(qrImage.moduleCount, greaterThan(0));
+    test("generated payload can be encoded as a QR code without error", () {
+      final payload = QrPairingSession.generate().payload;
+      expect(() => qrImageFor(payload), returnsNormally);
     });
 
-    test("QR code module count is consistent for same data", () {
-      final payload = buildQrPayload(password: "482924");
-      final qr1 = QrImage(
-        QrCode.fromData(
-          data: payload,
-          errorCorrectLevel: QrErrorCorrectLevel.M,
-        ),
-      );
-      final qr2 = QrImage(
-        QrCode.fromData(
-          data: payload,
-          errorCorrectLevel: QrErrorCorrectLevel.M,
-        ),
-      );
+    test("QR image from payload has a non-zero module count", () {
+      expect(qrImageFor(fixed.payload).moduleCount, greaterThan(0));
+    });
+
+    test("QR module count is consistent for the same payload", () {
+      final qr1 = qrImageFor(fixed.payload);
+      final qr2 = qrImageFor(fixed.payload);
       expect(qr1.moduleCount, qr2.moduleCount);
     });
 
     test("QR image isDark returns bool for all valid coordinates", () {
-      final payload = buildQrPayload(password: "482924");
-      final qrCode = QrCode.fromData(
-        data: payload,
-        errorCorrectLevel: QrErrorCorrectLevel.M,
-      );
-      final qrImage = QrImage(qrCode);
+      final qrImage = qrImageFor(fixed.payload);
       for (var row = 0; row < qrImage.moduleCount; row++) {
         for (var col = 0; col < qrImage.moduleCount; col++) {
           // Should not throw, and should return a bool.
@@ -1047,19 +1056,9 @@ emulator-5556          device product:sdk_gphone model:sdk_gphone transport_id:4
       }
     });
 
-    test("different passwords produce different QR images", () {
-      final img1 = QrImage(
-        QrCode.fromData(
-          data: buildQrPayload(password: "111111"),
-          errorCorrectLevel: QrErrorCorrectLevel.M,
-        ),
-      );
-      final img2 = QrImage(
-        QrCode.fromData(
-          data: buildQrPayload(password: "222222"),
-          errorCorrectLevel: QrErrorCorrectLevel.M,
-        ),
-      );
+    test("different credentials produce different QR images", () {
+      final img1 = qrImageFor(fixed.payload);
+      final img2 = qrImageFor(other.payload);
       // At least one module must differ between the two images.
       var hasDifference = false;
       final count = img1.moduleCount < img2.moduleCount
@@ -1080,14 +1079,132 @@ emulator-5556          device product:sdk_gphone model:sdk_gphone transport_id:4
     });
 
     test("higher error correction level is accepted", () {
-      final payload = buildQrPayload(password: "482924");
       expect(
         () => QrCode.fromData(
-          data: payload,
+          data: fixed.payload,
           errorCorrectLevel: QrErrorCorrectLevel.H,
         ),
         returnsNormally,
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // AvdService mDNS parsing (adb mdns services)
+  // ---------------------------------------------------------------------------
+  group("AvdService mDNS parsing", () {
+    late AvdService svc;
+
+    setUp(() => svc = AvdService());
+
+    test("parses real adb mdns output with a _adb._tcp service", () {
+      const output =
+          "List of discovered mdns services\n"
+          "adb-18116000201 97\t_adb._tcp\t192.168.8.105:5555\n"
+          "\n";
+      final services = svc.parseMdnsServicesOutput(output);
+      expect(services.length, 1);
+      final s = services.first;
+      expect(s.name, "adb-18116000201 97");
+      expect(s.type, "_adb._tcp");
+      expect(s.host, "192.168.8.105");
+      expect(s.port, 5555);
+      expect(s.isPairing, isFalse);
+      expect(s.isConnect, isFalse);
+    });
+
+    test("parses a pairing service", () {
+      const output =
+          "List of discovered mdns services\n"
+          "flavd-abc12345\t_adb-tls-pairing._tcp\t192.168.1.42:41234\n";
+      final services = svc.parseMdnsServicesOutput(output);
+      expect(services.length, 1);
+      expect(services.first.name, "flavd-abc12345");
+      expect(services.first.type, "_adb-tls-pairing._tcp");
+      expect(services.first.host, "192.168.1.42");
+      expect(services.first.port, 41234);
+      expect(services.first.isPairing, isTrue);
+      expect(services.first.isConnect, isFalse);
+    });
+
+    test("strips the trailing dot from a connect service type", () {
+      const output =
+          "List of discovered mdns services\n"
+          "adb-R5CR10ABCDE-xyz123\t_adb-tls-connect._tcp.\t192.168.1.42:37123\n";
+      final services = svc.parseMdnsServicesOutput(output);
+      expect(services.length, 1);
+      expect(services.first.type, "_adb-tls-connect._tcp");
+      expect(services.first.isConnect, isTrue);
+      expect(services.first.isPairing, isFalse);
+    });
+
+    test("empty output yields no services", () {
+      expect(svc.parseMdnsServicesOutput(""), isEmpty);
+    });
+
+    test("header-only output yields no services", () {
+      const output = "List of discovered mdns services\n";
+      expect(svc.parseMdnsServicesOutput(output), isEmpty);
+    });
+
+    test("skips a line with an unparsable port", () {
+      const output =
+          "List of discovered mdns services\n"
+          "flavd-bad\t_adb-tls-pairing._tcp\t192.168.1.42:notaport\n"
+          "flavd-good\t_adb-tls-pairing._tcp\t192.168.1.42:41234\n";
+      final services = svc.parseMdnsServicesOutput(output);
+      expect(services.length, 1);
+      expect(services.first.name, "flavd-good");
+      expect(services.first.port, 41234);
+    });
+
+    test("parses mixed output in order", () {
+      const output =
+          "List of discovered mdns services\n"
+          "flavd-abc12345\t_adb-tls-pairing._tcp\t192.168.1.42:41234\n"
+          "adb-R5CR10ABCDE-xyz123\t_adb-tls-connect._tcp.\t192.168.1.42:37123\n"
+          "\n"
+          "adb-18116000201 97\t_adb._tcp\t192.168.8.105:5555\n";
+      final services = svc.parseMdnsServicesOutput(output);
+      expect(services.length, 3);
+
+      expect(services[0].name, "flavd-abc12345");
+      expect(services[0].isPairing, isTrue);
+      expect(services[0].port, 41234);
+
+      expect(services[1].name, "adb-R5CR10ABCDE-xyz123");
+      expect(services[1].type, "_adb-tls-connect._tcp");
+      expect(services[1].isConnect, isTrue);
+      expect(services[1].port, 37123);
+
+      expect(services[2].name, "adb-18116000201 97");
+      expect(services[2].isPairing, isFalse);
+      expect(services[2].isConnect, isFalse);
+      expect(services[2].port, 5555);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // AvdService pairing GUID parsing
+  // ---------------------------------------------------------------------------
+  group("parsePairGuid", () {
+    late AvdService svc;
+
+    setUp(() => svc = AvdService());
+
+    test("extracts the guid from successful pairing output", () {
+      const output =
+          "Successfully paired to 192.168.1.42:41234 "
+          "[guid=adb-R5CR10ABCDE-xyz123]\n";
+      expect(svc.parsePairGuid(output), "adb-R5CR10ABCDE-xyz123");
+    });
+
+    test("returns null when the output has no guid", () {
+      expect(svc.parsePairGuid("error: failed to pair\n"), isNull);
+    });
+
+    test("returns null for empty output", () {
+      expect(svc.parsePairGuid(""), isNull);
     });
   });
 
@@ -1124,13 +1241,10 @@ emulator-5556          device product:sdk_gphone model:sdk_gphone transport_id:4
     });
 
     testWidgets("renders with ADB pairing payload", (tester) async {
+      final payload = QrPairingSession.generate(Random(42)).payload;
       await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: QrPainterWidget(
-              data: "WIFI:T:ADB;S:adb-flavd-pair;P:482924;;",
-            ),
-          ),
+        MaterialApp(
+          home: Scaffold(body: QrPainterWidget(data: payload)),
         ),
       );
       expect(find.byType(QrPainterWidget), findsOneWidget);

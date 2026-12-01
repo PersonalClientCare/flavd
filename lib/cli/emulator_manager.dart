@@ -1,6 +1,7 @@
 import "dart:async";
 
 import "package:flavd/models/api_level.dart";
+import "package:flavd/models/avd_config.dart";
 import "package:flavd/models/form_factor.dart";
 import "package:flavd/services/avd_service.dart";
 import "package:flavd/services/sdk_installer_service.dart";
@@ -134,6 +135,128 @@ class EmulatorManager {
       "tag": tag,
       "abi": resolvedAbi,
       "created": true,
+    };
+  }
+
+  /// Shows (no changes given) or edits AVD [name].  Unset arguments keep their
+  /// value.  The AVD must be stopped, and its storage can only grow.
+  ///
+  /// [formFactor] is a preset slug (see [options]); it sets width, height and
+  /// density unless those are passed explicitly.  "custom" takes only the
+  /// explicit values.
+  Future<Map<String, Object?>> edit(
+    String name, {
+    String? rename,
+    String? formFactor,
+    int? width,
+    int? height,
+    int? density,
+    int? ramMb,
+    int? cpuCores,
+    int? storageMb,
+    String? gpuMode,
+    bool? hardwareKeyboard,
+    bool? coldBoot,
+    String? frontCamera,
+    String? backCamera,
+    String? orientation,
+    void Function(String line)? onLog,
+  }) async {
+    FormFactor? preset;
+    if (formFactor != null) {
+      preset = FormFactor.fromSlug(formFactor);
+      if (preset == null) {
+        throw AvdException(
+          'Unknown form factor "$formFactor". Valid values: '
+          "${FormFactor.presets.map((f) => f.slug).join(', ')}.",
+        );
+      }
+      if (preset.isCustom &&
+          width == null &&
+          height == null &&
+          density == null) {
+        throw const AvdException(
+          '"custom" needs --width, --height and/or --density.',
+        );
+      }
+    }
+    if (gpuMode != null && !AvdConfig.gpuModes.contains(gpuMode)) {
+      throw AvdException(
+        'Unknown GPU mode "$gpuMode". Valid values: '
+        "${AvdConfig.gpuModes.join(', ')}.",
+      );
+    }
+    if (frontCamera != null &&
+        !AvdConfig.frontCameraOptions.contains(frontCamera)) {
+      throw AvdException(
+        'Unknown front camera "$frontCamera". Valid values: '
+        "${AvdConfig.frontCameraOptions.join(', ')}.",
+      );
+    }
+    if (backCamera != null &&
+        !AvdConfig.backCameraOptions.contains(backCamera)) {
+      throw AvdException(
+        'Unknown back camera "$backCamera". Valid values: '
+        "${AvdConfig.backCameraOptions.join(', ')}.",
+      );
+    }
+    if (orientation != null && !AvdConfig.orientations.contains(orientation)) {
+      throw AvdException(
+        'Unknown orientation "$orientation". Valid values: '
+        "${AvdConfig.orientations.join(', ')}.",
+      );
+    }
+
+    final changed = [
+      rename,
+      formFactor,
+      width,
+      height,
+      density,
+      ramMb,
+      cpuCores,
+      storageMb,
+      gpuMode,
+      hardwareKeyboard,
+      coldBoot,
+      frontCamera,
+      backCamera,
+      orientation,
+    ].any((value) => value != null);
+
+    await ensureTools();
+    final current = await service.readAvdConfig(name);
+    final source = preset == null || preset.isCustom ? null : preset;
+    final renamed = rename != null && rename != name;
+    final finalName = rename ?? name;
+    var cfg = current;
+    if (changed) {
+      await service.updateAvd(
+        name,
+        config: current.copyWith(
+          width: width ?? source?.width,
+          height: height ?? source?.height,
+          density: density ?? source?.density,
+          ramMb: ramMb,
+          cpuCores: cpuCores,
+          storageMb: storageMb,
+          gpuMode: gpuMode,
+          hardwareKeyboard: hardwareKeyboard,
+          coldBoot: coldBoot,
+          frontCamera: frontCamera,
+          backCamera: backCamera,
+          orientation: orientation,
+        ),
+        newName: renamed ? rename : null,
+        onLog: onLog,
+      );
+      cfg = await service.readAvdConfig(finalName);
+    }
+    return {
+      "name": finalName,
+      "renamed": renamed,
+      "changed": changed,
+      "config": cfg.toJson(),
     };
   }
 

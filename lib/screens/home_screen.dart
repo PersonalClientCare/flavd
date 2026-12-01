@@ -7,6 +7,7 @@ import "package:flavd/providers/device_provider.dart";
 import "package:flavd/widgets/adb_device_card.dart";
 import "package:flavd/widgets/device_card.dart";
 import "package:flavd/screens/create_device_screen.dart";
+import "package:flavd/screens/edit_device_screen.dart";
 import "package:flavd/screens/wireless_adb_screen.dart";
 
 /// Main screen: shows the list of AVDs, physical ADB devices, and
@@ -180,6 +181,9 @@ class _CombinedDeviceList extends StatelessWidget {
         headless: true,
       ),
       onStop: () => context.read<DeviceProvider>().stopDevice(device.name),
+      onEdit: () => Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => EditDeviceScreen(device: device)),
+      ),
       onDelete: () => _confirmDelete(context, device.name),
     );
   }

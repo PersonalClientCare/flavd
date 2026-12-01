@@ -3,8 +3,10 @@ import "dart:async";
 import "package:flutter/foundation.dart";
 
 import "package:flavd/models/adb_device.dart";
+import "package:flavd/models/avd_config.dart";
 import "package:flavd/models/avd_device.dart";
 import "package:flavd/models/form_factor.dart";
+import "package:flavd/models/qr_pairing.dart";
 import "package:flavd/services/avd_service.dart";
 import "package:flavd/services/sdk_installer_service.dart";
 
@@ -238,6 +240,61 @@ class DeviceProvider extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Edit
+  // ---------------------------------------------------------------------------
+
+  /// Loads [name]'s editable settings; returns null (and sets error) on failure.
+  Future<AvdConfig?> loadDeviceConfig(String name) async {
+    _logLines.clear();
+    notifyListeners();
+
+    try {
+      return await _avdService.readAvdConfig(name);
+    } on AvdException catch (e) {
+      _error = e.message;
+      _appendLog("Error: ${e.message}");
+      notifyListeners();
+      return null;
+    } catch (e) {
+      _error = e.toString();
+      _appendLog("Error: $e");
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Saves [config] (and an optional rename); returns true on success.
+  Future<bool> updateDevice(
+    String name, {
+    required AvdConfig config,
+    String? newName,
+  }) async {
+    _logLines.clear();
+    notifyListeners();
+
+    try {
+      await _avdService.updateAvd(
+        name,
+        config: config,
+        newName: newName,
+        onLog: _appendLog,
+      );
+      await refresh();
+      return true;
+    } on AvdException catch (e) {
+      _error = e.message;
+      _appendLog("Error: ${e.message}");
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _error = e.toString();
+      _appendLog("Error: $e");
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Wireless ADB – pair / connect / disconnect
   // ---------------------------------------------------------------------------
 
@@ -249,12 +306,38 @@ class DeviceProvider extends ChangeNotifier {
     required String host,
     required int port,
     required String code,
+    void Function(String message)? onProgress,
   }) async {
     try {
       final result = await _avdService.pairDevice(
         host: host,
         port: port,
         code: code,
+        onProgress: onProgress,
+      );
+      await refresh();
+      return result;
+    } on AvdException catch (e) {
+      _error = e.message;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// Waits for a phone to scan [session]'s QR code, then pairs and connects it.
+  ///
+  /// [OperationCancelledException] is not caught here, so it passes through
+  /// without setting an error.
+  Future<String> pairDeviceViaQr({
+    required QrPairingSession session,
+    void Function(String message)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    try {
+      final result = await _avdService.pairDeviceViaQr(
+        session: session,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
       );
       await refresh();
       return result;

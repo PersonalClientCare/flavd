@@ -23,13 +23,14 @@ emulators without needing the full Android Studio IDE.
 |---|---|
 | **Device list** | See all your existing AVDs at a glance. |
 | **Physical devices** | View USB and wirelessly connected physical Android devices. |
-| **Wireless ADB** | Pair and connect to a real phone over Wi-Fi (Android 11+ wireless debugging) — manually or via QR code. |
-| **QR code pairing** | Generate a scannable QR code that your phone can read with "Pair device with QR code" for one-tap pairing. |
+| **Wireless ADB** | Pair and connect to a real phone over Wi-Fi (Android 11+ wireless debugging) — scan a QR code or enter a pairing code; the device connects automatically. |
+| **QR code pairing** | flavd generates a QR code; scan it with *Pair device with QR code* and the phone is paired and connected in one step. |
 | **Start / Stop** | Launch an emulator or gracefully stop a running one. |
 | **Headless emulators** | Start an emulator without a window, audio or boot animation – from the GUI's start menu or the CLI. |
 | **CLI** | `flavd` command to list, create, start, wait for, stop and delete emulators from scripts and CI. |
 | **MCP server** | `flavd mcp` lets AI agents create and boot emulators on demand. |
 | **Delete** | Remove an AVD with a confirmation dialog. |
+| **Edit devices** | Rename an AVD and change its screen size/density, RAM, CPU cores, storage, GPU mode, keyboard, cameras, orientation and boot mode. API level and ABI are fixed. |
 | **Create device** | Guided form to create a new AVD. |
 | **Form-factor presets** | Phone, Small Phone, Tablet, Small Tablet, Foldable, TV, Wear OS, or fully custom width/height/density. |
 | **API Level picker** | Choose from Android 8.0 (API 26) through Android 15 (API 35). |
@@ -150,6 +151,14 @@ creating the AVD.
 
 ---
 
+## Editing a virtual device
+
+Click the **edit** (✏️) button on a device card to rename it or change its hardware settings. The
+emulator must be stopped first, and the storage size can only grow. API level and ABI cannot be
+changed.
+
+---
+
 ## Command-line interface
 
 flavd also ships a `flavd` command that manages emulators without the GUI. It is pure Dart, so it
@@ -168,6 +177,8 @@ flavd start pixel --headless                # waits for boot, prints the serial
 adb -s emulator-5554 install app.apk
 flavd list                                  # name, serial, boot state
 flavd stop pixel                            # by AVD name or serial
+flavd edit pixel --ram 4096 --cores 4     # change settings; only the given ones change
+flavd edit pixel                            # show the current settings
 flavd delete pixel
 ```
 
@@ -178,6 +189,11 @@ flavd delete pixel
 - `start --read-only` runs several copies of one AVD in parallel (changes are discarded). The
   emulator requires *every* instance, including the first, to be read-only.
 - The system image ABI defaults to the host CPU (`arm64-v8a` on Apple Silicon, otherwise `x86_64`).
+- `edit` renames an AVD (`--rename`) and changes its screen (`--form-factor`, `--width`,
+  `--height`, `--density`), `--ram` and `--cores` (MB and count), `--storage` (MB, can only grow),
+  `--gpu`, `--[no-]keyboard`, `--[no-]cold-boot`, `--front-camera`, `--back-camera` and
+  `--orientation`. Unset options keep their value. Run `edit` with no options to show the settings.
+  The AVD must be stopped.
 - Emulator output is written to `~/.flavd/logs/<serial>.log`.
 
 ### MCP server for agents
@@ -194,6 +210,7 @@ claude mcp add flavd -- /path/to/flavd mcp
 | `list_avds` | AVDs with running state, serial and boot state |
 | `list_options` | Valid API levels, form factors, tags and ABIs |
 | `create_avd` | Create an AVD (installs the system image when missing) |
+| `edit_avd` | Rename an AVD or change its settings; with no changes, returns the current settings (AVD must be stopped) |
 | `start_avd` | Start an AVD – headless by default – and wait for boot; returns the serial |
 | `wait_for_boot` | Wait for a running emulator to finish booting |
 | `stop_avd` | Stop an emulator by AVD name or serial |
@@ -211,43 +228,44 @@ flavd supports connecting physical Android devices over Wi-Fi using Android 11+
 wireless debugging. Click the **Wi-Fi icon** (📡) in the app bar to open the
 Wireless ADB screen.
 
-### Android 11+ — Manual pairing
+### Android 11+ — QR code pairing
 
 1. On your phone, go to **Settings → Developer options → Wireless debugging** and
    enable it.
-2. Tap **Pair device with pairing code** — note the IP address, pairing port, and
-   6-digit code.
-3. In flavd, open the Wireless ADB screen, keep the **Manual** tab selected in
-   Step 1, fill in the values, and click **Pair**.
-4. After pairing succeeds, enter the IP address and the **connect port** shown on the
-   Wireless debugging screen (this is different from the pairing port) into Step 2
-   (Connect) and click **Connect**.
-5. The device appears in the home screen under **Physical Devices**.
+2. In flavd, open the Wireless ADB screen. The **QR Code** tab is selected by default
+   and shows a QR code.
+3. On your phone, tap **Pair device with QR code** and scan the code shown in flavd.
+4. flavd discovers the phone via ADB mDNS, pairs with it and connects automatically.
+   The device then appears under **Physical Devices** on the home screen.
 
-> Pairing only needs to be done once per computer. After that you can reconnect
-> using just Step 2 whenever the phone is on the same Wi-Fi network.
+> Click **New QR code** to regenerate the code, for example if pairing times out.
+>
+> QR pairing requires the computer and the phone to be on the same network, with
+> mDNS/multicast traffic allowed. Some corporate or guest Wi-Fi networks block this.
+> If QR pairing does not work, use the pairing code instead.
 
-### Android 11+ — QR code pairing
+### Android 11+ — Pairing code
 
-1. On your phone, go to **Settings → Developer options → Wireless debugging**.
-2. In flavd, open the Wireless ADB screen and switch to the **QR Code** tab in
-   Step 1.
-3. Enter the pairing code (password) shown on the phone and optionally a service
-   name, then click **Generate QR Code**.
-4. On your phone, tap **Pair device with QR code** and point the camera at the QR
-   code displayed in flavd.
-5. Once the phone confirms pairing, fill in the IP address, pairing port, and
-   pairing code in the "After the phone confirms pairing" section and click
-   **Complete Pairing** to register the device with ADB.
-6. Proceed to Step 2 (Connect) as usual.
+1. On your phone, go to **Settings → Developer options → Wireless debugging** and
+   enable it.
+2. Tap **Pair device with pairing code** — note the IP address, the pairing port and
+   the 6-digit code.
+3. In flavd, open the Wireless ADB screen, switch to the **Manual** tab, enter the IP
+   address, pairing port and code, and click **Pair**.
+4. Once pairing succeeds, the device connects automatically and appears under
+   **Physical Devices** on the home screen.
 
-### Legacy method (Android 10 and below)
+### Connect by address
 
-1. Connect the phone via USB and ensure ADB debugging is authorised.
-2. Run `adb tcpip 5555` in a terminal.
-3. Disconnect the USB cable.
-4. In flavd, skip Step 1 and go straight to Step 2 — enter the phone's IP address
-   with port **5555** and click **Connect**.
+You only need this for two cases; the QR and pairing-code flows already connect the
+device for you.
+
+- **Android 10 and below (legacy `adb tcpip`):** connect the phone via USB and ensure
+  ADB debugging is authorised, run `adb tcpip 5555` in a terminal, then unplug the
+  cable. In flavd, enter the phone's IP address with port **5555** and click **Connect**.
+- **Reconnecting an already-paired phone:** enter the phone's IP address and the
+  **connect port** shown on the Wireless debugging screen (this is different from the
+  pairing port) and click **Connect**. Pairing only needs to be done once per computer.
 
 ### Disconnecting
 
@@ -268,6 +286,7 @@ lib/
 ├── app.dart                       MaterialApp + provider wiring
 ├── models/
 │   ├── adb_device.dart            Data class for a physical ADB device
+│   ├── qr_pairing.dart            QR pairing session (credentials and payload)
 │   ├── avd_device.dart            Data class for an AVD
 │   ├── form_factor.dart           Form-factor presets
 │   └── api_level.dart             Supported API levels
@@ -284,7 +303,7 @@ lib/
 ├── screens/
 │   ├── home_screen.dart           Main screen (device list)
 │   ├── create_device_screen.dart  Create-device form
-│   └── wireless_adb_screen.dart   Wireless ADB pair & connect screen (manual + QR)
+│   └── wireless_adb_screen.dart   Wireless ADB pairing (QR + pairing code) & connect screen
 └── widgets/
     ├── adb_device_card.dart        Physical device card
     ├── device_card.dart            Virtual device (AVD) card

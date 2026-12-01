@@ -1,7 +1,10 @@
+import "dart:async";
+
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
 import "package:provider/provider.dart";
 
+import "../models/qr_pairing.dart";
 import "../providers/device_provider.dart";
 import "../services/avd_service.dart";
 import "../widgets/qr_painter_widget.dart";
@@ -9,12 +12,15 @@ import "../widgets/qr_painter_widget.dart";
 /// Screen for pairing and connecting to a physical Android device over
 /// wireless ADB (Android 11+ wireless debugging).
 ///
-/// Step 1 offers two pairing modes via a [SegmentedButton]:
-///   - **Manual** – type in IP, port, and pairing code.
-///   - **QR Code** – enter the same details, then display a scannable QR code
-///     that the phone can read via "Pair device with QR code".
+/// Pairing offers two modes via a [SegmentedButton]:
+///   - **QR Code** (default) – the computer generates random credentials and
+///     shows a QR code. The phone scans it, and this screen waits for the
+///     phone (via mDNS), then pairs and connects automatically.
+///   - **Manual** – type in the IP, pairing port, and 6-digit code. The device
+///     connects automatically after pairing.
 ///
-/// Step 2 (Connect) is always the same regardless of how pairing was done.
+/// A separate "Connect by address" section handles legacy connections
+/// (adb tcpip 5555) and reconnecting a previously paired device.
 class WirelessAdbScreen extends StatefulWidget {
   const WirelessAdbScreen({super.key});
 
@@ -22,12 +28,12 @@ class WirelessAdbScreen extends StatefulWidget {
   State<WirelessAdbScreen> createState() => _WirelessAdbScreenState();
 }
 
-/// The two pairing modes available in Step 1.
-enum _PairMode { manual, qr }
+/// The two pairing modes available in the "Pair a device" section.
+enum _PairMode { qr, manual }
 
 class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
   // --- Pair mode toggle ---
-  _PairMode _pairMode = _PairMode.manual;
+  _PairMode _pairMode = _PairMode.qr;
 
   // --- Manual pair form ---
   final _pairFormKey = GlobalKey<FormState>();
@@ -35,22 +41,20 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
   final _pairPortController = TextEditingController();
   final _pairCodeController = TextEditingController();
   bool _pairing = false;
+  String? _pairStatus;
   String? _pairResult;
   bool _pairSuccess = false;
 
-  // --- QR pair form ---
-  final _qrFormKey = GlobalKey<FormState>();
-  final _qrHostController = TextEditingController();
-  final _qrPortController = TextEditingController();
-  final _qrCodeController = TextEditingController();
-  final _qrPasswordController = TextEditingController();
-  final _qrServiceNameController = TextEditingController(
-    text: "adb-flavd-pair",
-  );
-  bool _qrGenerated = false;
-  bool _qrPairing = false;
-  String? _qrPairResult;
-  bool _qrPairSuccess = false;
+  // --- QR pair ---
+  QrPairingSession? _qrSession;
+  bool _qrWaiting = false;
+  String? _qrStatus;
+  String? _qrResult;
+  bool _qrSuccess = false;
+
+  /// Incremented whenever a QR pairing loop should stop being current
+  /// (new code requested, switched to manual, or disposed).
+  int _qrGeneration = 0;
 
   // --- Connect form ---
   final _connectFormKey = GlobalKey<FormState>();
@@ -61,32 +65,22 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
   bool _connectSuccess = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_startQrPairing(context.read<DeviceProvider>()));
+    });
+  }
+
+  @override
   void dispose() {
+    _qrGeneration++;
     _pairHostController.dispose();
     _pairPortController.dispose();
     _pairCodeController.dispose();
-    _qrHostController.dispose();
-    _qrPortController.dispose();
-    _qrCodeController.dispose();
-    _qrPasswordController.dispose();
-    _qrServiceNameController.dispose();
     _connectHostController.dispose();
     _connectPortController.dispose();
     super.dispose();
-  }
-
-  // ---------------------------------------------------------------------------
-  // QR payload
-  // ---------------------------------------------------------------------------
-
-  /// Builds the `WIFI:T:ADB;S:<name>;P:<password>;;` string that Android's
-  /// "Pair device with QR code" feature expects.
-  String _buildQrPayload() {
-    final service = _qrServiceNameController.text.trim().isNotEmpty
-        ? _qrServiceNameController.text.trim()
-        : "adb-flavd-pair";
-    final password = _qrPasswordController.text.trim();
-    return "WIFI:T:ADB;S:$service;P:$password;;";
   }
 
   // ---------------------------------------------------------------------------
@@ -98,6 +92,7 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
 
     setState(() {
       _pairing = true;
+      _pairStatus = null;
       _pairResult = null;
     });
 
@@ -106,6 +101,9 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
         host: _pairHostController.text.trim(),
         port: int.parse(_pairPortController.text.trim()),
         code: _pairCodeController.text.trim(),
+        onProgress: (message) {
+          if (mounted) setState(() => _pairStatus = message);
+        },
       );
       if (mounted) {
         setState(() {
@@ -128,51 +126,74 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _pairing = false);
+      if (mounted) {
+        setState(() {
+          _pairing = false;
+          _pairStatus = null;
+        });
+      }
     }
   }
 
   // ---------------------------------------------------------------------------
-  // QR pair – after the phone scans the QR code, pair via adb
+  // QR pair – generate credentials, wait for the phone to scan, pair and connect
   // ---------------------------------------------------------------------------
 
-  Future<void> _submitQrPair(DeviceProvider provider) async {
-    if (!_qrFormKey.currentState!.validate()) return;
+  Future<void> _startQrPairing(DeviceProvider provider) async {
+    _qrGeneration++;
+    final gen = _qrGeneration;
+    final session = QrPairingSession.generate();
 
     setState(() {
-      _qrPairing = true;
-      _qrPairResult = null;
+      _qrSession = session;
+      _qrWaiting = true;
+      _qrStatus = null;
+      _qrResult = null;
     });
 
     try {
-      final result = await provider.pairDevice(
-        host: _qrHostController.text.trim(),
-        port: int.parse(_qrPortController.text.trim()),
-        code: _qrCodeController.text.trim(),
+      final result = await provider.pairDeviceViaQr(
+        session: session,
+        onProgress: (message) {
+          if (mounted && gen == _qrGeneration) {
+            setState(() => _qrStatus = message);
+          }
+        },
+        isCancelled: () => !mounted || gen != _qrGeneration,
       );
-      if (mounted) {
+      if (mounted && gen == _qrGeneration) {
         setState(() {
-          _qrPairResult = result;
-          _qrPairSuccess = true;
+          _qrResult = result;
+          _qrSuccess = true;
         });
       }
+    } on OperationCancelledException {
+      // Superseded by a newer QR code, switched to manual, or disposed.
     } on AvdException catch (e) {
-      if (mounted) {
+      if (mounted && gen == _qrGeneration) {
         setState(() {
-          _qrPairResult = e.message;
-          _qrPairSuccess = false;
+          _qrResult = e.message;
+          _qrSuccess = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _qrGeneration) {
         setState(() {
-          _qrPairResult = e.toString();
-          _qrPairSuccess = false;
+          _qrResult = e.toString();
+          _qrSuccess = false;
         });
       }
     } finally {
-      if (mounted) setState(() => _qrPairing = false);
+      if (mounted && gen == _qrGeneration) {
+        setState(() => _qrWaiting = false);
+      }
     }
+  }
+
+  /// Stops the current QR pairing loop (if any) without starting a new one.
+  void _cancelQrPairing() {
+    _qrGeneration++;
+    if (mounted) setState(() => _qrWaiting = false);
   }
 
   // ---------------------------------------------------------------------------
@@ -236,10 +257,10 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
                 const _InstructionsBanner(),
                 const SizedBox(height: 24),
 
-                // ---- Step 1 header ----
+                // ---- Pair a device header ----
                 const _SectionHeader(
                   icon: Icons.phonelink_lock,
-                  title: "Step 1: Pair (first time only)",
+                  title: "Pair a device",
                 ),
                 const SizedBox(height: 12),
 
@@ -248,19 +269,26 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
                   child: SegmentedButton<_PairMode>(
                     segments: const [
                       ButtonSegment(
-                        value: _PairMode.manual,
-                        icon: Icon(Icons.keyboard, size: 18),
-                        label: Text("Manual"),
-                      ),
-                      ButtonSegment(
                         value: _PairMode.qr,
                         icon: Icon(Icons.qr_code, size: 18),
                         label: Text("QR Code"),
                       ),
+                      ButtonSegment(
+                        value: _PairMode.manual,
+                        icon: Icon(Icons.keyboard, size: 18),
+                        label: Text("Manual"),
+                      ),
                     ],
                     selected: {_pairMode},
                     onSelectionChanged: (selection) {
-                      setState(() => _pairMode = selection.first);
+                      final mode = selection.first;
+                      if (mode == _pairMode) return;
+                      setState(() => _pairMode = mode);
+                      if (mode == _PairMode.qr) {
+                        unawaited(_startQrPairing(provider));
+                      } else {
+                        _cancelQrPairing();
+                      }
                     },
                   ),
                 ),
@@ -269,27 +297,27 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
                 // ---- Pairing content (animated crossfade) ----
                 AnimatedCrossFade(
                   duration: const Duration(milliseconds: 250),
-                  crossFadeState: _pairMode == _PairMode.manual
+                  crossFadeState: _pairMode == _PairMode.qr
                       ? CrossFadeState.showFirst
                       : CrossFadeState.showSecond,
-                  firstChild: _buildManualPairSection(context, provider),
-                  secondChild: _buildQrPairSection(context, provider),
+                  firstChild: _buildQrPairSection(context, provider),
+                  secondChild: _buildManualPairSection(context, provider),
                 ),
 
                 const SizedBox(height: 32),
                 const Divider(),
                 const SizedBox(height: 24),
 
-                // ---- Step 2: Connect ----
+                // ---- Connect by address ----
                 const _SectionHeader(
                   icon: Icons.wifi,
-                  title: "Step 2: Connect",
+                  title: "Connect by address",
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  "Enter the IP address and port shown on the Wireless "
-                  "debugging screen (not the pairing port). For legacy "
-                  "connections (adb tcpip 5555), use port 5555.",
+                  "Only needed for legacy connections (adb tcpip 5555) or to "
+                  "reconnect a previously paired phone. Use the port shown "
+                  "under Wireless debugging.",
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
@@ -329,9 +357,9 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          "On your phone go to Settings → Developer options → Wireless "
-          "debugging → Pair device with pairing code. Enter the IP "
-          "address, pairing port, and 6-digit code shown on the phone.",
+          "Settings → Developer options → Wireless debugging → Pair device "
+          "with pairing code. Enter the IP address, pairing port and 6-digit "
+          "code. The device connects automatically after pairing.",
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
@@ -345,6 +373,10 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
           pairing: _pairing,
           onSubmit: () => _submitPair(provider),
         ),
+        if (_pairing) ...[
+          const SizedBox(height: 12),
+          _ProgressLine(text: _pairStatus ?? "Pairing…"),
+        ],
         if (_pairResult != null) ...[
           const SizedBox(height: 12),
           _ResultChip(message: _pairResult!, isSuccess: _pairSuccess),
@@ -359,227 +391,64 @@ class _WirelessAdbScreenState extends State<WirelessAdbScreen> {
 
   Widget _buildQrPairSection(BuildContext context, DeviceProvider provider) {
     final scheme = Theme.of(context).colorScheme;
+    final session = _qrSession;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          "Generate a QR code your phone can scan via Settings → Developer "
-          "options → Wireless debugging → Pair device with QR code.\n\n"
-          "Fill in the password (pairing code from your phone) and "
-          "optionally a service name, then tap \"Generate QR Code\". "
-          "After the phone confirms pairing, tap \"Complete Pairing\" below "
-          "to register the device with ADB.",
+          "On your phone open Settings → Developer options → Wireless "
+          "debugging → Pair device with QR code and scan this code. Pairing "
+          "and connecting happen automatically.",
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 16),
 
-        // --- QR generation form ---
-        Form(
-          key: _qrFormKey,
-          child: Column(
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: TextFormField(
-                      controller: _qrPasswordController,
-                      decoration: const InputDecoration(
-                        labelText: "Password / Pairing Code",
-                        hintText: "482924",
-                        border: OutlineInputBorder(),
-                        prefixIcon: Icon(Icons.pin),
-                      ),
-                      validator: (v) {
-                        if (v == null || v.trim().isEmpty) return "Required";
-                        return null;
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 3,
-                    child: TextFormField(
-                      controller: _qrServiceNameController,
-                      decoration: const InputDecoration(
-                        labelText: "Service Name",
-                        hintText: "adb-flavd-pair",
-                        border: OutlineInputBorder(),
-                        prefixIcon: Icon(Icons.label_outline),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    if (_qrFormKey.currentState!.validate()) {
-                      setState(() => _qrGenerated = true);
-                    }
-                  },
-                  icon: const Icon(Icons.qr_code_2),
-                  label: const Text("Generate QR Code"),
-                ),
-              ),
-            ],
-          ),
-        ),
-
         // --- QR code display ---
-        if (_qrGenerated) ...[
-          const SizedBox(height: 24),
-          Center(
-            child: Column(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
+        Center(
+          child: session == null
+              ? const SizedBox(
+                  width: 240,
+                  height: 240,
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              : Container(
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
+                    color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: QrPainterWidget(
-                    data: _buildQrPayload(),
-                    size: 220,
-                    moduleColor: scheme.onSurface,
-                    backgroundColor: scheme.surface,
+                    data: session.payload,
+                    size: 240,
+                    quietZoneModules: 4,
                   ),
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  "Scan this with your phone's\n\"Pair device with QR code\"",
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                SelectableText(
-                  _buildQrPayload(),
-                  style: TextStyle(
-                    fontFamily: "monospace",
-                    fontSize: 11,
-                    color: scheme.outline,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
+        ),
+        const SizedBox(height: 16),
 
-          // --- After phone confirms, complete pairing via adb ---
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: scheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "After the phone confirms pairing",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  "Enter the phone's IP address, pairing port, and the "
-                  "pairing code so ADB on this computer registers the device.",
-                  style: TextStyle(
-                    color: scheme.onSecondaryContainer,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: TextFormField(
-                        controller: _qrHostController,
-                        decoration: const InputDecoration(
-                          labelText: "IP Address",
-                          hintText: "192.168.1.42",
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.computer),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: TextFormField(
-                        controller: _qrPortController,
-                        decoration: const InputDecoration(
-                          labelText: "Pairing Port",
-                          hintText: "37755",
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.numbers),
-                          isDense: true,
-                        ),
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: TextFormField(
-                        controller: _qrCodeController,
-                        decoration: const InputDecoration(
-                          labelText: "Pairing Code",
-                          hintText: "482924",
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.pin),
-                          isDense: true,
-                        ),
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: _qrPairing
-                        ? null
-                        : () => _submitQrPair(provider),
-                    icon: _qrPairing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.check_circle_outline),
-                    label: Text(_qrPairing ? "Pairing…" : "Complete Pairing"),
-                  ),
-                ),
-              ],
+        // --- Waiting status ---
+        if (_qrWaiting)
+          Center(
+            child: _ProgressLine(
+              text: _qrStatus ?? "Waiting for your phone to scan…",
             ),
           ),
-          if (_qrPairResult != null) ...[
-            const SizedBox(height: 12),
-            _ResultChip(message: _qrPairResult!, isSuccess: _qrPairSuccess),
-          ],
+        if (_qrResult != null) ...[
+          const SizedBox(height: 12),
+          _ResultChip(message: _qrResult!, isSuccess: _qrSuccess),
         ],
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerRight,
+          child: OutlinedButton.icon(
+            onPressed: () => unawaited(_startQrPairing(provider)),
+            icon: const Icon(Icons.refresh),
+            label: const Text("New QR code"),
+          ),
+        ),
       ],
     );
   }
@@ -619,12 +488,12 @@ class _InstructionsBanner extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  "1. Your phone must have Developer options enabled.\n"
-                  "2. Enable Wireless debugging (Android 11+).\n"
-                  "3. Both your phone and this computer must be on the "
-                  "same Wi-Fi network.\n"
-                  "4. For phones below Android 11, connect via USB first "
-                  "and run 'adb tcpip 5555', then use Step 2 (Connect) only.",
+                  "1. Developer options and Wireless debugging are enabled on "
+                  "your phone (Android 11+).\n"
+                  "2. Your phone and this computer are on the same Wi-Fi "
+                  "network.\n"
+                  "3. For Android 10 and below: connect over USB, run "
+                  "'adb tcpip 5555', then use \"Connect by address\" below.",
                   style: TextStyle(
                     color: scheme.onPrimaryContainer,
                     fontSize: 13,
@@ -659,6 +528,37 @@ class _SectionHeader extends StatelessWidget {
           style: Theme.of(
             context,
           ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+        ),
+      ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+class _ProgressLine extends StatelessWidget {
+  const _ProgressLine({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
         ),
       ],
     );

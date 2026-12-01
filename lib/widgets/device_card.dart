@@ -11,6 +11,7 @@ class DeviceCard extends StatelessWidget {
     required this.onColdBoot,
     required this.onStartHeadless,
     required this.onStop,
+    required this.onEdit,
     required this.onDelete,
   });
 
@@ -19,6 +20,7 @@ class DeviceCard extends StatelessWidget {
   final VoidCallback onColdBoot;
   final VoidCallback onStartHeadless;
   final VoidCallback onStop;
+  final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   @override
@@ -73,6 +75,15 @@ class DeviceCard extends StatelessWidget {
                     onColdBoot: onColdBoot,
                     onStartHeadless: onStartHeadless,
                   ),
+                const SizedBox(width: 4),
+                _ActionButton(
+                  icon: Icons.edit_outlined,
+                  tooltip: device.isRunning
+                      ? "Stop the emulator to edit"
+                      : "Edit AVD",
+                  color: colorScheme.onSurfaceVariant,
+                  onPressed: device.isRunning ? null : onEdit,
+                ),
                 const SizedBox(width: 4),
                 _ActionButton(
                   icon: Icons.delete_outline,
@@ -164,7 +175,9 @@ class _ActionButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final Color color;
-  final VoidCallback onPressed;
+
+  /// Null disables the button.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {

@@ -109,10 +109,7 @@ void main() {
     final manager = EmulatorManager(AvdService());
 
     test("rejects names avdmanager cannot handle", () {
-      expect(
-        manager.create(name: "my phone"),
-        throwsA(isA<AvdException>()),
-      );
+      expect(manager.create(name: "my phone"), throwsA(isA<AvdException>()));
     });
 
     test("rejects unknown form factors", () {
@@ -132,6 +129,58 @@ void main() {
       final options = manager.options();
       expect(options["formFactors"], hasLength(FormFactor.presets.length));
       expect(options["defaultAbi"], AvdService.hostAbi);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // EmulatorManager.edit validation (rejected before any SDK access)
+  // -------------------------------------------------------------------------
+  group("EmulatorManager.edit validation", () {
+    final manager = EmulatorManager(AvdService());
+
+    test("rejects unknown GPU modes, cameras and orientations", () {
+      expect(
+        manager.edit("pixel", gpuMode: "toaster"),
+        throwsA(
+          isA<AvdException>().having(
+            (e) => e.message,
+            "message",
+            allOf(contains("toaster"), contains("swiftshader_indirect")),
+          ),
+        ),
+      );
+      expect(
+        manager.edit("pixel", frontCamera: "toaster"),
+        throwsA(isA<AvdException>()),
+      );
+      expect(
+        manager.edit("pixel", backCamera: "toaster"),
+        throwsA(isA<AvdException>()),
+      );
+      expect(
+        manager.edit("pixel", orientation: "diagonal"),
+        throwsA(isA<AvdException>()),
+      );
+    });
+
+    test("rejects unknown form factors", () {
+      expect(
+        manager.edit("pixel", formFactor: "toaster"),
+        throwsA(
+          isA<AvdException>().having(
+            (e) => e.message,
+            "message",
+            contains("small-phone"),
+          ),
+        ),
+      );
+    });
+
+    test("custom form factor needs explicit dimensions", () {
+      expect(
+        manager.edit("pixel", formFactor: "custom"),
+        throwsA(isA<AvdException>()),
+      );
     });
   });
 
@@ -189,11 +238,42 @@ void main() {
       final tools = (response!["result"]! as Map)["tools"]! as List;
       expect(
         tools.map((t) => (t as Map)["name"]),
-        containsAll(["list_avds", "create_avd", "start_avd", "stop_avd"]),
+        containsAll([
+          "list_avds",
+          "create_avd",
+          "edit_avd",
+          "start_avd",
+          "stop_avd",
+        ]),
       );
       for (final tool in tools.cast<Map>()) {
         expect((tool["inputSchema"]! as Map)["type"], "object");
       }
+    });
+
+    test("edit_avd requires the AVD name", () async {
+      final response = await server.handle({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+      });
+      final tools = (response!["result"]! as Map)["tools"]! as List;
+      final edit = tools.cast<Map>().singleWhere(
+        (t) => t["name"] == "edit_avd",
+      );
+      expect((edit["inputSchema"]! as Map)["required"], ["name"]);
+    });
+
+    test("edit_avd rejects unknown enum values as tool errors", () async {
+      final response = await server.handle(
+        _call(1, "edit_avd", {"name": "pixel", "gpu_mode": "toaster"}),
+      );
+      final result = response!["result"]! as Map;
+      expect(result["isError"], isTrue);
+      expect(
+        ((result["content"]! as List).single as Map)["text"],
+        contains("toaster"),
+      );
     });
 
     test("list_avds returns structured and text content", () async {
@@ -214,10 +294,7 @@ void main() {
       });
       (request["params"]! as Map)["_meta"] = {"progressToken": "abc"};
 
-      final response = await server.handle(
-        request,
-        notify: notifications.add,
-      );
+      final response = await server.handle(request, notify: notifications.add);
       expect(manager.calls, ["start pixel headless=true timeout=60"]);
       expect(
         (response!["result"]! as Map)["structuredContent"],
@@ -333,8 +410,16 @@ void main() {
       expect(jsonDecode(out.buffer.toString()), contains("error"));
     });
 
+    test("edit rejects invalid settings before touching the SDK", () async {
+      expect(await run(["edit", "pixel", "--gpu", "toaster"]), 1);
+      expect(err.buffer.toString(), contains("toaster"));
+      expect(manager.calls, isEmpty);
+    });
+
     test("usage errors exit with 64", () async {
       expect(await run(["start"]), 64);
+      expect(await run(["edit"]), 64);
+      expect(await run(["edit", "pixel", "--ram", "lots"]), 64);
       expect(await run(["start", "pixel", "--timeout", "soon"]), 64);
       expect(await run(["frobnicate"]), 64);
       expect(manager.calls, isEmpty);

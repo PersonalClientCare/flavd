@@ -8,6 +8,7 @@ import "package:args/command_runner.dart";
 import "package:flavd/cli/emulator_manager.dart";
 import "package:flavd/cli/mcp_server.dart";
 import "package:flavd/cli/version.dart";
+import "package:flavd/models/avd_config.dart";
 import "package:flavd/services/avd_service.dart";
 
 /// Runs the `flavd` command line and returns the process exit code.
@@ -69,6 +70,7 @@ class _FlavdRunner extends CommandRunner<int> {
       _ListCommand(),
       _OptionsCommand(),
       _CreateCommand(),
+      _EditCommand(),
       _StartCommand(),
       _WaitCommand(),
       _StopCommand(),
@@ -246,6 +248,87 @@ class _CreateCommand extends _FlavdCommand {
       onLog: progress,
     );
     return emit(result, "");
+  }
+}
+
+class _EditCommand extends _FlavdCommand {
+  _EditCommand() {
+    argParser
+      ..addOption("rename", help: "New AVD name.")
+      ..addOption(
+        "form-factor",
+        abbr: "f",
+        help: "Form factor preset; sets width, height and density.",
+      )
+      ..addOption("width", help: "Screen width in px.")
+      ..addOption("height", help: "Screen height in px.")
+      ..addOption("density", help: "Screen density in dpi.")
+      ..addOption("ram", help: "RAM in MB.")
+      ..addOption("cores", help: "Number of CPU cores.")
+      ..addOption("storage", help: "Data partition size in MB (can only grow).")
+      ..addOption("gpu", help: "GPU mode: ${AvdConfig.gpuModes.join(", ")}.")
+      ..addFlag("keyboard", help: "Enable or disable the hardware keyboard.")
+      ..addFlag("cold-boot", help: "Enable or disable cold boot.")
+      ..addOption(
+        "front-camera",
+        help: "Front camera: ${AvdConfig.frontCameraOptions.join(", ")}.",
+      )
+      ..addOption(
+        "back-camera",
+        help: "Back camera: ${AvdConfig.backCameraOptions.join(", ")}.",
+      )
+      ..addOption(
+        "orientation",
+        help: "Default orientation: ${AvdConfig.orientations.join(", ")}.",
+      );
+  }
+
+  @override
+  final name = "edit";
+  @override
+  final description =
+      "Show or change an AVD's name, screen and hardware settings.";
+  @override
+  String get invocation => "flavd edit <name> [options]";
+
+  /// A negatable flag's value, or null when it was not passed.
+  bool? _flagIfParsed(String flag) =>
+      argResults!.wasParsed(flag) ? argResults!.flag(flag) : null;
+
+  @override
+  Future<int> run() async {
+    final result = await manager.edit(
+      positional("AVD name"),
+      rename: argResults!.option("rename"),
+      formFactor: argResults!.option("form-factor"),
+      width: intOption("width"),
+      height: intOption("height"),
+      density: intOption("density"),
+      ramMb: intOption("ram"),
+      cpuCores: intOption("cores"),
+      storageMb: intOption("storage"),
+      gpuMode: argResults!.option("gpu"),
+      hardwareKeyboard: _flagIfParsed("keyboard"),
+      coldBoot: _flagIfParsed("cold-boot"),
+      frontCamera: argResults!.option("front-camera"),
+      backCamera: argResults!.option("back-camera"),
+      orientation: argResults!.option("orientation"),
+      onLog: progress,
+    );
+    final settings = {
+      for (final entry in (result["config"]! as Map<String, Object?>).entries)
+        if (entry.value != null) entry.key: entry.value,
+    };
+    final keyWidth = settings.keys.fold<int>(
+      0,
+      (width, key) => key.length > width ? key.length : width,
+    );
+    final buf = StringBuffer();
+    if (result["renamed"] == true) buf.writeln("Renamed to ${result["name"]}.");
+    for (final entry in settings.entries) {
+      buf.writeln("${"${entry.key}:".padRight(keyWidth + 1)} ${entry.value}");
+    }
+    return emit(result, buf.toString().trimRight());
   }
 }
 
