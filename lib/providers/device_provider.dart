@@ -379,6 +379,44 @@ class DeviceProvider extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Camera configuration
+  // ---------------------------------------------------------------------------
+
+  /// Reads the current camera config for the given AVD.
+  Map<String, String> readCameraConfig(String avdName) {
+    return _avdService.readCameraConfig(avdName);
+  }
+
+  /// Updates the camera configuration for the given AVD.
+  Future<void> updateCameraConfig(
+    String avdName, {
+    required String backCamera,
+    required String frontCamera,
+  }) async {
+    try {
+      await _avdService.updateCameraConfig(
+        avdName,
+        backCamera: backCamera,
+        frontCamera: frontCamera,
+      );
+      _error = null;
+      notifyListeners();
+    } on AvdException catch (e) {
+      _error = e.message;
+      notifyListeners();
+    }
+  }
+
+  /// Lists webcam devices detected by the emulator.
+  Future<List<String>> listWebcams() async {
+    try {
+      return await _avdService.listWebcams();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
 

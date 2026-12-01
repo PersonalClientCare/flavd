@@ -13,6 +13,7 @@ class DeviceCard extends StatelessWidget {
     required this.onStop,
     required this.onEdit,
     required this.onDelete,
+    this.onEditCamera,
   });
 
   final AvdDevice device;
@@ -22,6 +23,7 @@ class DeviceCard extends StatelessWidget {
   final VoidCallback onStop;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onEditCamera;
 
   @override
   Widget build(BuildContext context) {
@@ -74,6 +76,14 @@ class DeviceCard extends StatelessWidget {
                     onStart: onStart,
                     onColdBoot: onColdBoot,
                     onStartHeadless: onStartHeadless,
+                  ),
+                const SizedBox(width: 4),
+                if (onEditCamera != null)
+                  _ActionButton(
+                    icon: Icons.camera_alt_outlined,
+                    tooltip: "Edit cameras",
+                    color: colorScheme.onSurfaceVariant,
+                    onPressed: onEditCamera!,
                   ),
                 const SizedBox(width: 4),
                 _ActionButton(

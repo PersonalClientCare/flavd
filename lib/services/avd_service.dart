@@ -879,6 +879,105 @@ class AvdService {
     }
   }
 
+  /// Returns the path to the AVD's config.ini file, or null if not found.
+  String? _configPathForAvd(String avdName) {
+    final home =
+        Platform.environment["HOME"] ??
+        Platform.environment["USERPROFILE"] ??
+        ".";
+    final configPath = p.join(
+      home,
+      ".android",
+      "avd",
+      "$avdName.avd",
+      "config.ini",
+    );
+    final file = File(configPath);
+    return file.existsSync() ? configPath : null;
+  }
+
+  /// Reads the current camera configuration for the given AVD.
+  ///
+  /// Returns a map with keys `back` and `front`, each containing the
+  /// current camera mode (e.g. "emulated", "webcam0", "none").
+  /// Defaults to "emulated" if the key is not found in config.ini.
+  Map<String, String> readCameraConfig(String avdName) {
+    final configPath = _configPathForAvd(avdName);
+    if (configPath == null) {
+      return {"back": "emulated", "front": "emulated"};
+    }
+
+    final contents = File(configPath).readAsStringSync();
+
+    String extractValue(String key) {
+      final pattern = RegExp("^$key=(.*)");
+      for (final line in contents.split("\n")) {
+        final match = pattern.firstMatch(line.trim());
+        if (match != null) return match.group(1)!.trim();
+      }
+      return "emulated";
+    }
+
+    return {
+      "back": extractValue("hw.camera.back"),
+      "front": extractValue("hw.camera.front"),
+    };
+  }
+
+  /// Updates the camera configuration for the given AVD.
+  ///
+  /// [backCamera] and [frontCamera] should be one of:
+  /// "emulated", "webcam0", "webcam1", …, or "none".
+  Future<void> updateCameraConfig(
+    String avdName, {
+    required String backCamera,
+    required String frontCamera,
+  }) async {
+    final configPath = _configPathForAvd(avdName);
+    if (configPath == null) {
+      throw AvdException("config.ini not found for AVD \"$avdName\".");
+    }
+
+    final file = File(configPath);
+    var contents = file.readAsStringSync();
+
+    void setKey(String key, String value) {
+      final pattern = RegExp("^$key=.*", multiLine: true);
+      if (pattern.hasMatch(contents)) {
+        contents = contents.replaceAll(pattern, "$key=$value");
+      } else {
+        contents += "\n$key=$value\n";
+      }
+    }
+
+    setKey("hw.camera.back", backCamera);
+    setKey("hw.camera.front", frontCamera);
+
+    file.writeAsStringSync(contents);
+  }
+
+  /// Lists webcam devices detected by the emulator.
+  ///
+  /// Returns a list of device identifiers such as `["webcam0", "webcam1"]`.
+  Future<List<String>> listWebcams() async {
+    if (emulatorPath == null) return [];
+
+    try {
+      final result = await Process.run(emulatorPath!, [
+        "-webcam-list",
+      ], environment: _sdkEnv);
+      final output = result.stdout as String;
+      final webcams = <String>[];
+      final pattern = RegExp(r"^(webcam\d+)", multiLine: true);
+      for (final match in pattern.allMatches(output)) {
+        webcams.add(match.group(1)!);
+      }
+      return webcams;
+    } catch (_) {
+      return [];
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Parsing avdmanager list avd output
   // ---------------------------------------------------------------------------

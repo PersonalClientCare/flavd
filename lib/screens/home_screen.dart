@@ -185,6 +185,22 @@ class _CombinedDeviceList extends StatelessWidget {
         MaterialPageRoute(builder: (_) => EditDeviceScreen(device: device)),
       ),
       onDelete: () => _confirmDelete(context, device.name),
+      onEditCamera: () => _showCameraDialog(context, device.name),
+    );
+  }
+
+  void _showCameraDialog(BuildContext context, String avdName) {
+    final provider = context.read<DeviceProvider>();
+    final currentConfig = provider.readCameraConfig(avdName);
+
+    showDialog<void>(
+      context: context,
+      builder: (_) => _CameraConfigDialog(
+        avdName: avdName,
+        initialBack: currentConfig["back"] ?? "emulated",
+        initialFront: currentConfig["front"] ?? "emulated",
+        provider: provider,
+      ),
     );
   }
 
@@ -366,6 +382,128 @@ class _InstallProgressBanner extends StatelessWidget {
           LinearProgressIndicator(value: progress < 0 ? null : progress),
         ],
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+class _CameraConfigDialog extends StatefulWidget {
+  const _CameraConfigDialog({
+    required this.avdName,
+    required this.initialBack,
+    required this.initialFront,
+    required this.provider,
+  });
+
+  final String avdName;
+  final String initialBack;
+  final String initialFront;
+  final DeviceProvider provider;
+
+  @override
+  State<_CameraConfigDialog> createState() => _CameraConfigDialogState();
+}
+
+class _CameraConfigDialogState extends State<_CameraConfigDialog> {
+  late String _backCamera;
+  late String _frontCamera;
+  List<String> _webcams = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _backCamera = widget.initialBack;
+    _frontCamera = widget.initialFront;
+    _loadWebcams();
+  }
+
+  Future<void> _loadWebcams() async {
+    final webcams = await widget.provider.listWebcams();
+    if (mounted) {
+      setState(() {
+        _webcams = webcams;
+        _loading = false;
+      });
+    }
+  }
+
+  List<DropdownMenuItem<String>> _buildCameraOptions() {
+    return [
+      const DropdownMenuItem(value: "emulated", child: Text("Emulated")),
+      const DropdownMenuItem(value: "none", child: Text("None")),
+      for (final webcam in _webcams)
+        DropdownMenuItem(value: webcam, child: Text(webcam)),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text("Camera Configuration"),
+      content: _loading
+          ? const SizedBox(
+              height: 80,
+              child: Center(child: CircularProgressIndicator()),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  decoration: const InputDecoration(
+                    labelText: "Back Camera",
+                    border: OutlineInputBorder(),
+                  ),
+                  value:
+                      _buildCameraOptions().any(
+                        (item) => item.value == _backCamera,
+                      )
+                      ? _backCamera
+                      : "emulated",
+                  items: _buildCameraOptions(),
+                  onChanged: (value) {
+                    if (value != null) setState(() => _backCamera = value);
+                  },
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  decoration: const InputDecoration(
+                    labelText: "Front Camera",
+                    border: OutlineInputBorder(),
+                  ),
+                  value:
+                      _buildCameraOptions().any(
+                        (item) => item.value == _frontCamera,
+                      )
+                      ? _frontCamera
+                      : "emulated",
+                  items: _buildCameraOptions(),
+                  onChanged: (value) {
+                    if (value != null) setState(() => _frontCamera = value);
+                  },
+                ),
+              ],
+            ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: _loading
+              ? null
+              : () {
+                  widget.provider.updateCameraConfig(
+                    widget.avdName,
+                    backCamera: _backCamera,
+                    frontCamera: _frontCamera,
+                  );
+                  Navigator.of(context).pop();
+                },
+          child: const Text("Save"),
+        ),
+      ],
     );
   }
 }
